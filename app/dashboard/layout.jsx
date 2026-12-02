@@ -6,7 +6,7 @@ import { createClient } from '@/lib/supabase/client';
 import { 
   LayoutDashboard, Users, User, CreditCard, Receipt, 
   Settings, LogOut, Calendar, CheckSquare, FolderGit2, Search, PieChart, MessageSquare, TrendingUp,
-  ChevronLeft, ChevronRight, Menu, Calculator, LayoutTemplate, BarChart
+  ChevronLeft, ChevronRight, Menu, Calculator, LayoutTemplate, BarChart, Activity
 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import NotificationsDropdown from '@/components/NotificationsDropdown';
@@ -147,6 +147,7 @@ export default function DashboardLayout({ children }) {
     { name: 'Case Studies', href: '/dashboard/case-studies', icon: TrendingUp },
     { name: 'Calculator',   href: '/dashboard/pricing-calculator', icon: Calculator },
     { name: 'Landing Pages',href: '/dashboard/landing-pages', icon: LayoutTemplate },
+    { name: 'Pixel Config', href: '/dashboard/pixels',        icon: Activity },
     { name: 'Profile',      href: '/dashboard/profile',      icon: User },
     { name: 'Settings',     href: '/dashboard/settings',     icon: Settings },
   ];

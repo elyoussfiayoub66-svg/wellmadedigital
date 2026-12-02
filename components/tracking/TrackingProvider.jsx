@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { getOrCreateVisitorId } from '@/lib/tracking/visitor';
 import { captureAttribution } from '@/lib/tracking/attribution';
 import * as meta from '@/lib/tracking/meta';
+import { trackAllPageViews, trackPixelEvent } from '@/lib/tracking/pixels';
 import { createClient } from '@/lib/supabase/client';
 
 export default function TrackingProvider({ children }) {
@@ -46,8 +47,19 @@ export default function TrackingProvider({ children }) {
   }, []); // Run once on mount
 
   useEffect(() => {
-    // Track page views on route change
-    meta.pageview();
+    // Track page views on route change across configured Facebook & TikTok pixels
+    trackAllPageViews();
+
+    // Fire View Content event on public-facing pages
+    const isInternalRoute =
+      pathname?.startsWith('/dashboard') ||
+      pathname?.startsWith('/admin') ||
+      pathname?.startsWith('/login') ||
+      pathname?.startsWith('/signup');
+
+    if (!isInternalRoute) {
+      trackPixelEvent('view_content', { content_name: pathname || '/' });
+    }
     
     // Log page view event to our DB
     const logPageView = async () => {

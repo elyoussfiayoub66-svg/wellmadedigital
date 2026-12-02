@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import * as meta from '@/lib/tracking/meta';
+import { trackPixelEvent } from '@/lib/tracking/pixels';
 
 export default function BookingPage() {
   const router = useRouter();
@@ -175,6 +176,8 @@ export default function BookingPage() {
       meta.event('Lead', { content_name: 'Consultation Booking' });
       meta.event('Schedule', { content_name: 'Consultation Scheduled' });
       meta.event('Demo_Booked'); // Also trigger custom event just in case
+      trackPixelEvent('submit_information', { content_name: 'Consultation Booking' });
+      trackPixelEvent('book_meetings', { content_name: 'Consultation Scheduled' });
 
       // Track the conversion via CAPI (Server-side)
       try {

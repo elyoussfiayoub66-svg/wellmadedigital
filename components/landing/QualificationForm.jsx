@@ -7,6 +7,7 @@ import { startFormSession, updateFormSession, abandonFormSession, submitLead } f
 import { getOrCreateVisitorId } from '@/lib/tracking/visitor';
 import { getAttribution } from '@/lib/tracking/attribution';
 import * as meta from '@/lib/tracking/meta';
+import { trackPixelEvent } from '@/lib/tracking/pixels';
 import { ChevronRight, ChevronLeft, Loader2, X } from 'lucide-react';
 
 const CITIES = ['Casablanca', 'Rabat', 'Marrakech', 'Tangier', 'Agadir', 'Other'];
@@ -79,6 +80,7 @@ export default function QualificationForm({ isOpen, onClose }) {
   const submitForm = async () => {
     setIsSubmitting(true);
     meta.event('Form_Submit');
+    trackPixelEvent('submit_information', { content_name: 'Qualification Form' });
     
     try {
       const finalFormData = { ...formData };

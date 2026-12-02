@@ -28,10 +28,24 @@ const getRandomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) +
 const parseMessage = (template, prospect) => {
   if (!template) return '';
   return template
-    .replace(/{first_name}/g, prospect.first_name || 'there')
+    .replace(/{first_name}/g, prospect.first_name || prospect.owner_name || 'there')
     .replace(/{business_name}/g, prospect.business_name || 'your business')
     .replace(/{city}/g, prospect.city || 'your city');
 };
+
+// Check if browser and main page are active, connected, and not detached
+async function isClientHealthy(client) {
+  try {
+    if (!client || !client.browser || !client.page) return false;
+    if (client.browser.connected === false) return false;
+    if (client.page.isClosed && client.page.isClosed()) return false;
+    if (client.page.mainFrame && client.page.mainFrame().isDetached && client.page.mainFrame().isDetached()) return false;
+    await client.page.evaluate(() => true);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
 
 async function initIgClient(accountId, username, password, sessionId) {
   try {
@@ -43,12 +57,30 @@ async function initIgClient(accountId, username, password, sessionId) {
       ignoreDefaultArgs: ['--enable-automation'],
       args: [
         '--disable-notifications',
-        '--disable-blink-features=AutomationControlled'
+        '--disable-blink-features=AutomationControlled',
+        '--disable-background-timer-throttling',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+        '--no-first-run',
+        '--no-default-browser-check'
       ]
     });
-    const page = await browser.newPage();
-    const cookieFile = `cookies_${username}.json`;
 
+    // Reuse existing first page if Chrome launched with one, or create new
+    const pages = await browser.pages();
+    const page = pages.length > 0 ? pages[0] : await browser.newPage();
+
+    // Auto cleanup on close/disconnect
+    browser.on('disconnected', () => {
+      logger.warn(`Browser for account ${username} disconnected.`);
+      igClients.delete(accountId);
+    });
+    page.on('close', () => {
+      logger.warn(`Page for account ${username} closed.`);
+      igClients.delete(accountId);
+    });
+
+    const cookieFile = `cookies_${username}.json`;
     let cookiesLoaded = false;
     
     if (sessionId) {
@@ -70,11 +102,9 @@ async function initIgClient(accountId, username, password, sessionId) {
     }
     
     if (cookiesLoaded) {
-       await page.goto('https://www.instagram.com/', { waitUntil: 'networkidle2' });
+       await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
        
        const isLoggedIn = await page.evaluate(() => {
-          // If we are on the homepage and there is no password input, we are successfully logged in.
-          // The previous check for the 'Home' SVG icon was failing because Instagram changes its DOM frequently.
           return !document.querySelector('input[name="password"]');
        });
        
@@ -102,7 +132,7 @@ async function initIgClient(accountId, username, password, sessionId) {
        fs.unlinkSync(cookieFile);
     }
 
-    await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'networkidle2' });
+    await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded', timeout: 60000 });
     
     await page.waitForSelector('input', { timeout: 60000 });
 
@@ -175,11 +205,22 @@ async function loadIgAccounts() {
   }
   
   for (const acc of accounts) {
+    const existingClient = igClients.get(acc.id);
+    if (existingClient) {
+      const healthy = await isClientHealthy(existingClient);
+      if (!healthy) {
+        logger.warn(`Browser/Page for ${acc.handle} is detached, closed or unhealthy. Cleaning up for re-launch...`);
+        try { await existingClient.browser.close(); } catch (_) {}
+        igClients.delete(acc.id);
+      }
+    }
+
     if (!igClients.has(acc.id)) {
       try {
         const username = acc.handle.replace('@', '').trim();
         await initIgClient(acc.id, username, acc.password_hash, acc.session_id);
       } catch (err) {
+        logger.error(`Failed to initialize account ${acc.handle}: ${err.message}`);
         await supabase.from('ig_accounts').update({ status: 'error' }).eq('id', acc.id);
       }
     }
@@ -239,7 +280,17 @@ async function processAutomations() {
         continue;
       }
       
-      const client = igClients.get(activeIgKeys[0]);
+      const accountId = activeIgKeys[0];
+      const client = igClients.get(accountId);
+      
+      const isHealthy = await isClientHealthy(client);
+      if (!isHealthy) {
+        logger.warn('Active IG client is unhealthy or detached. Pruning for restart...');
+        try { await client.browser.close(); } catch (_) {}
+        igClients.delete(accountId);
+        continue;
+      }
+
       const page = client.page;
       const prospectHandle = (prospect.ig_handle || prospect.instagram || '').replace('@', '').trim();
       
@@ -250,37 +301,65 @@ async function processAutomations() {
 
       try {
         logger.info(`Opening inbox to message @${prospectHandle}...`);
-        await page.goto('https://www.instagram.com/direct/inbox/', { waitUntil: 'networkidle2' });
+        await page.goto('https://www.instagram.com/direct/inbox/', { waitUntil: 'domcontentloaded', timeout: 45000 });
         
         // Wait and dismiss "Turn on Notifications" modal if it appears
-        await new Promise(r => setTimeout(r, 3000));
+        await new Promise(r => setTimeout(r, 2500));
         await page.evaluate(() => {
            const btns = Array.from(document.querySelectorAll('button'));
-           const notNow = btns.find(b => b.textContent.trim().toLowerCase() === 'not now' || b.textContent.trim().toLowerCase() === 'plus tard');
+           const notNow = btns.find(b => {
+             const t = b.textContent.trim().toLowerCase();
+             return t === 'not now' || t === 'plus tard' || t === 'pas maintenant';
+           });
            if (notNow) notNow.click();
         }).catch(() => {});
         
         await new Promise(r => setTimeout(r, 1000));
 
-        // Click "New Message" pencil icon
+        // Click "New Message" pencil icon or blue "Send message" button
         await page.evaluate(() => {
+           const btns = Array.from(document.querySelectorAll('div[role="button"], button'));
+           const sendMsg = btns.find(b => {
+             const t = b.textContent.trim().toLowerCase();
+             return t === 'send message' || t === 'envoyer un message';
+           });
+           if (sendMsg) {
+             sendMsg.click();
+             return;
+           }
            const svg = document.querySelector('svg[aria-label="New message"], svg[aria-label="Nouveau message"]');
-           if (svg) svg.closest('div[role="button"]').click();
+           if (svg) {
+             const parentBtn = svg.closest('div[role="button"]') || svg.closest('button');
+             if (parentBtn) parentBtn.click();
+           }
         });
 
         // Wait for search box in modal
-        await page.waitForSelector('input[name="queryBox"]', { timeout: 10000 });
-        await page.type('input[name="queryBox"]', prospectHandle, { delay: 100 });
+        const searchInputSelector = 'input[placeholder*="Search" i], input[placeholder*="Rechercher" i], input[name="queryBox"]';
+        await page.waitForSelector(searchInputSelector, { timeout: 15000 });
+        await page.type(searchInputSelector, prospectHandle, { delay: 100 });
         
-        // Wait for search results
-        await new Promise(r => setTimeout(r, 3000));
+        // Wait for search results to render
+        await new Promise(r => setTimeout(r, 3500));
         
-        // Click the first result's circle/checkbox
+        // Click the first matching result's checkbox or row
         const selected = await page.evaluate((handle) => {
-           const rows = Array.from(document.querySelectorAll('div[role="option"], div[role="button"]'));
-           const row = rows.find(r => r.textContent.toLowerCase().includes(handle.toLowerCase()));
-           if (row) {
-             row.click();
+           const h = handle.toLowerCase();
+           const options = Array.from(document.querySelectorAll('div[role="option"], div[role="button"], div[role="row"]'));
+           const targetOption = options.find(o => o.textContent.toLowerCase().includes(h));
+           if (targetOption) {
+             const checkbox = targetOption.querySelector('input[type="checkbox"], div[role="checkbox"]');
+             if (checkbox) {
+               checkbox.click();
+             } else {
+               targetOption.click();
+             }
+             return true;
+           }
+           // Fallback to first available checkbox
+           const firstCheckbox = document.querySelector('input[type="checkbox"], div[role="checkbox"]');
+           if (firstCheckbox) {
+             firstCheckbox.click();
              return true;
            }
            return false;
@@ -288,22 +367,25 @@ async function processAutomations() {
 
         if (!selected) {
            await page.screenshot({ path: 'error-no-user.png' });
-           throw new Error("Could not find user in search results. See error-no-user.png");
+           throw new Error(`Could not find user @${prospectHandle} in search results.`);
         }
         
         await new Promise(r => setTimeout(r, 1000));
         
         // Click Chat button
         await page.evaluate(() => {
-           const btns = Array.from(document.querySelectorAll('div[role="button"]'));
-           const chatBtn = btns.find(b => b.textContent.trim().toLowerCase() === 'chat' || b.textContent.trim().toLowerCase() === 'discuter');
+           const btns = Array.from(document.querySelectorAll('div[role="button"], button'));
+           const chatBtn = btns.find(b => {
+             const t = b.textContent.trim().toLowerCase();
+             return t === 'chat' || t === 'discuter' || t === 'next' || t === 'suivant';
+           });
            if (chatBtn) chatBtn.click();
         });
 
         // Wait for the DM textarea
         const chatSelector = 'div[contenteditable="true"][role="textbox"], textarea[placeholder*="Message" i]';
         try {
-          await page.waitForSelector(chatSelector, { timeout: 10000 });
+          await page.waitForSelector(chatSelector, { timeout: 15000 });
         } catch (err) {
           await page.screenshot({ path: 'error-chatbox.png' });
           throw new Error("Chat input not found. See error-chatbox.png");
@@ -338,11 +420,30 @@ async function processAutomations() {
         
       } catch (sendErr) {
         logger.error(`Failed to send DM to @${prospectHandle}: ${sendErr.message}`);
-        await supabase.from('prospects').update({ 
-          pipeline_status: 'error',
-          outreach_status: sendErr.message.substring(0, 255)
-        }).eq('id', prospect.id);
-        continue; 
+        const errMsg = sendErr.message || '';
+        const isInfrastructureError = 
+          errMsg.includes('detached') || 
+          errMsg.includes('Session closed') || 
+          errMsg.includes('Target closed') || 
+          errMsg.includes('Protocol error') || 
+          errMsg.includes('Execution context was destroyed') ||
+          errMsg.includes('Navigation failed') ||
+          errMsg.includes('net::ERR');
+
+        if (isInfrastructureError) {
+          logger.error(`Browser frame/connection failure detected. Resetting client without penalizing prospect.`);
+          try { await client.browser.close(); } catch (_) {}
+          igClients.delete(accountId);
+          // Break automation loop so browser will cleanly relaunch on next tick
+          break;
+        } else {
+          // Failure specific to prospect (user not found, DM disabled, etc.)
+          await supabase.from('prospects').update({ 
+            pipeline_status: 'error',
+            outreach_status: errMsg.substring(0, 255)
+          }).eq('id', prospect.id);
+          continue; 
+        }
       }
 
       // Calculate next delay
@@ -350,10 +451,10 @@ async function processAutomations() {
       let delayMinutes = 0;
       
       if (newSentCount % 4 === 0) {
-         delayMinutes = getRandomInt(auto.delay_after_batch_min, auto.delay_after_batch_max);
+         delayMinutes = getRandomInt(auto.delay_after_batch_min || 15, auto.delay_after_batch_max || 30);
          logger.info(`Batch of 4 reached. Next DM will wait ${delayMinutes} minutes.`);
       } else {
-         delayMinutes = getRandomInt(auto.delay_between_dms_min, auto.delay_between_dms_max);
+         delayMinutes = getRandomInt(auto.delay_between_dms_min || 2, auto.delay_between_dms_max || 5);
          logger.info(`Next DM will wait ${delayMinutes} minutes.`);
       }
 
