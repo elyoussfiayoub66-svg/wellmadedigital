@@ -10,7 +10,15 @@ import gjsCustomCode from 'grapesjs-custom-code';
 import { createClient } from '@/lib/supabase/client';
 import { useRouter } from 'next/navigation';
 import { toast } from 'react-hot-toast';
-import { ArrowLeft, Save, Desktop, Smartphone, Monitor, Code, Layout, Layers } from 'lucide-react';
+import {
+  ArrowLeft, Save, Smartphone, Monitor, Tablet, Code, Layout, Layers, Plus,
+  CalendarCheck, ExternalLink, UserCheck, Rocket, Copy, CheckCircle2,
+  Undo2, Redo2, Eye, EyeOff, Palette, Trash2, Sparkles
+} from 'lucide-react';
+import BlockPickerModal from './BlockPickerModal';
+import BookingFormConfigModal from './BookingFormConfigModal';
+import ElementInspector from './ElementInspector';
+import { LP_BLOCKS, DEFAULT_BOOKING_CONFIG, generateBookingFormHtml } from '@/lib/lp/blocks';
 
 export default function BuilderEditor({ pageId }) {
   const editorRef = useRef(null);
@@ -18,10 +26,28 @@ export default function BuilderEditor({ pageId }) {
   const stylesRef = useRef(null);
   
   const [editor, setEditor] = useState(null);
+  const [selectedComponent, setSelectedComponent] = useState(null);
+  const [device, setDevice] = useState('Desktop');
+  const [isPreview, setIsPreview] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [leftTab, setLeftTab] = useState('blocks'); // 'blocks' or 'layers'
-  const [rightTab, setRightTab] = useState('styles'); // 'styles' or 'settings'
+  const [leftTab, setLeftTab] = useState('blocks'); // 'blocks' | 'layers' | 'theme'
+  const [rightTab, setRightTab] = useState('edit'); // 'edit' | 'styles' | 'settings'
+  const [isDirty, setIsDirty] = useState(false);
+  const [themeAccent, setThemeAccent] = useState('#C2496B');
+  const [themeFont, setThemeFont] = useState('Inter, system-ui, sans-serif');
+  const [isRtl, setIsRtl] = useState(false);
   
+  // Page metadata & People assignment
+  const [pageMeta, setPageMeta] = useState({ title: '', slug: '', assigned_user_id: '' });
+  const [teamMembers, setTeamMembers] = useState([]);
+
+  // Block Picker, Booking Form & Publish Modals
+  const [isBlockPickerOpen, setIsBlockPickerOpen] = useState(false);
+  const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
+  const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [bookingConfig, setBookingConfig] = useState(DEFAULT_BOOKING_CONFIG);
+
   // Custom Code Modal State
   const [isCodeModalOpen, setIsCodeModalOpen] = useState(false);
   const [customHtml, setCustomHtml] = useState('');
@@ -33,19 +59,26 @@ export default function BuilderEditor({ pageId }) {
   
   useEffect(() => {
     if (!editorRef.current) return;
+    let instance = null;
 
     const initEditor = async () => {
-      // Fetch existing page data
-      const { data, error } = await supabase
-        .from('landing_pages')
-        .select('*')
-        .eq('id', pageId)
-        .single();
+      // Fetch existing page data & team profiles in parallel
+      const [{ data, error }, { data: profiles }] = await Promise.all([
+        supabase.from('landing_pages').select('*').eq('id', pageId).single(),
+        supabase.from('profiles').select('id, full_name').order('full_name', { ascending: true }),
+      ]);
         
-      if (error) {
+      if (error || !data) {
         toast.error("Failed to load page");
         return;
       }
+
+      setPageMeta({
+        title: data.title || '',
+        slug: data.slug || '',
+        assigned_user_id: data.assigned_user_id || '',
+      });
+      if (profiles) setTeamMembers(profiles);
 
       const e = grapesjs.init({
         container: editorRef.current,
@@ -73,53 +106,122 @@ export default function BuilderEditor({ pageId }) {
       // Load data if exists
       if (data.grapesjs_data) {
         e.loadProjectData(data.grapesjs_data);
+        if (data.grapesjs_data.bookingConfig) {
+          setBookingConfig(data.grapesjs_data.bookingConfig);
+        }
       } else if (data.html_content) {
         e.setComponents(data.html_content);
         e.setStyle(data.css_content);
       }
 
-      // Add custom lead capture block
-      e.BlockManager.add('lead-capture-form', {
-        label: 'CRM Lead Form',
-        category: 'Forms',
-        content: `
-          <form action="/api/capture-lead" method="POST" class="crm-lead-form" data-gjs-type="form" style="padding: 20px; background: #fff; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); max-width: 400px; margin: 0 auto;">
-            <h3 style="margin-bottom: 15px; color: #333;">Book a Meeting</h3>
-            <div style="margin-bottom: 10px;">
-              <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #555;">Name</label>
-              <input type="text" name="name" required style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px;" />
-            </div>
-            <div style="margin-bottom: 10px;">
-              <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #555;">Email</label>
-              <input type="email" name="email" required style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px;" />
-            </div>
-            <div style="margin-bottom: 15px;">
-              <label style="display: block; margin-bottom: 5px; font-size: 14px; color: #555;">Phone</label>
-              <input type="tel" name="phone" required style="width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px;" />
-            </div>
-            <button type="submit" style="width: 100%; padding: 12px; background: #C2496B; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;">Submit Request</button>
-          </form>
-        `,
+      // Register all LP Blocks + Editable Booking Form in BlockManager
+      LP_BLOCKS.forEach((b) => {
+        e.BlockManager.add(`lp-${b.id}`, {
+          label: `${b.number}. ${b.name}`,
+          category: `${b.category} Blocks`,
+          content: b.html,
+        });
       });
 
+      e.BlockManager.add('lead-capture-form', {
+        label: '9. Booking Form (Editable)',
+        category: 'Essential Blocks',
+        content: generateBookingFormHtml(DEFAULT_BOOKING_CONFIG),
+      });
+
+      e.on('load', () => {
+        const doc = e.Canvas.getDocument();
+        if (doc && doc.head) {
+          const baseStyle = doc.createElement('style');
+          baseStyle.innerHTML = `
+            html, body {
+              background-color: #0E0E0F !important;
+              color: #F7F5F0 !important;
+              font-family: Inter, system-ui, -apple-system, sans-serif !important;
+              margin: 0;
+              padding: 0;
+            }
+            * { box-sizing: border-box; }
+          `;
+          doc.head.appendChild(baseStyle);
+        }
+      });
+
+      e.on('component:selected', (comp) => {
+        setSelectedComponent(comp);
+        setRightTab('edit');
+      });
+      e.on('component:deselected', () => {
+        setSelectedComponent(null);
+      });
+      e.on('change:changesCount', () => {
+        setIsDirty(true);
+      });
+
+      instance = e;
       setEditor(e);
     };
 
     initEditor();
 
     return () => {
-      if (editor) editor.destroy();
+      if (instance) instance.destroy();
     };
   }, [pageId]);
 
-  const handleSave = async () => {
+  const handleAssignPerson = async (newUserId) => {
+    setPageMeta((prev) => ({ ...prev, assigned_user_id: newUserId }));
+    const { error } = await supabase
+      .from('landing_pages')
+      .update({ assigned_user_id: newUserId || null, updated_at: new Date().toISOString() })
+      .eq('id', pageId);
+    if (error) {
+      toast.error('Failed to update assigned person');
+    } else {
+      toast.success('Assigned person updated');
+    }
+  };
+
+  const handleAddBlocks = (blocks) => {
     if (!editor) return;
-    setIsSaving(true);
+    const wrapper = editor.getWrapper();
+    blocks.forEach((b) => {
+      if (b.isBooking) {
+        wrapper.append(generateBookingFormHtml(bookingConfig));
+      } else {
+        wrapper.append(b.html);
+      }
+    });
+    toast.success(`Added ${blocks.length} block${blocks.length > 1 ? 's' : ''} to page`);
+  };
+
+  const handleApplyBookingConfig = (newConfig) => {
+    setBookingConfig(newConfig);
+    if (!editor) return;
+
+    const newHtml = generateBookingFormHtml(newConfig);
+    const existing = editor.getWrapper().find('.lp-booking-section');
+    if (existing && existing.length > 0) {
+      existing[0].replaceWith(newHtml);
+      toast.success('Booking form updated on canvas');
+    } else {
+      editor.getWrapper().append(newHtml);
+      toast.success('Booking form added to canvas');
+    }
+  };
+
+  const handleSave = async (openPublish = false) => {
+    if (!editor) return;
+    if (openPublish) setIsPublishing(true);
+    else setIsSaving(true);
     try {
       const html = editor.getHtml();
       const css = editor.getCss();
       const js = editor.getJs();
-      const projectData = editor.getProjectData();
+      const projectData = {
+        ...editor.getProjectData(),
+        bookingConfig,
+      };
       
       // Safely bundle JS without using raw <script> tags inside HTML
       const bundledHtml = js && js.trim() 
@@ -132,18 +234,75 @@ export default function BuilderEditor({ pageId }) {
           html_content: bundledHtml,
           css_content: css,
           grapesjs_data: projectData,
+          assigned_user_id: pageMeta.assigned_user_id || null,
           updated_at: new Date().toISOString()
         })
         .eq('id', pageId);
 
       if (error) throw error;
-      toast.success("Page saved successfully!");
+      setIsDirty(false);
+      if (openPublish) {
+        toast.success("Landing page published!");
+        setIsPublishModalOpen(true);
+      } else {
+        toast.success("Page saved successfully!");
+      }
     } catch (err) {
       console.error(err);
       toast.error("Failed to save page");
     } finally {
       setIsSaving(false);
+      setIsPublishing(false);
     }
+  };
+
+  const switchDevice = (d) => {
+    setDevice(d);
+    editor?.setDevice(d);
+  };
+
+  const togglePreview = () => {
+    if (!editor) return;
+    if (isPreview) {
+      editor.stopCommand('preview');
+      setIsPreview(false);
+    } else {
+      editor.runCommand('preview');
+      setIsPreview(true);
+    }
+  };
+
+  const applyGlobalTheme = (accent, font, rtl) => {
+    if (!editor) return;
+    const wrapper = editor.getWrapper();
+    wrapper.addStyle({
+      'font-family': font,
+      direction: rtl ? 'rtl' : 'ltr',
+    });
+    // Update primary CTA buttons & accent borders if accent changed
+    if (accent !== themeAccent) {
+      const allComps = wrapper.find('*');
+      allComps.forEach((c) => {
+        const st = c.getStyle() || {};
+        if (st.background === themeAccent || st['background-color'] === themeAccent) {
+          c.addStyle({ 'background-color': accent });
+        }
+        if (st.color === themeAccent) {
+          c.addStyle({ color: accent });
+        }
+      });
+    }
+    setThemeAccent(accent);
+    setThemeFont(font);
+    setIsRtl(rtl);
+    toast.success('Theme updated');
+  };
+
+  const handleClearCanvas = () => {
+    if (!editor) return;
+    if (!confirm('Clear all blocks from the canvas?')) return;
+    editor.setComponents('');
+    toast.success('Canvas cleared');
   };
 
   const openCodeModal = () => {
@@ -177,95 +336,299 @@ export default function BuilderEditor({ pageId }) {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-brand-bg text-brand-text">
-      
-      {/* Left Sidebar: Blocks & Layers */}
-      <div className="w-64 flex flex-col shrink-0 bg-brand-surface border-r border-brand-border z-10">
-        <div className="h-14 flex items-center border-b border-brand-border px-2 shrink-0">
-          <button 
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#0A0A0B] text-brand-text">
+
+      {/* ═══ STUDIO TOPBAR ═══ */}
+      <header className="h-14 bg-[#121214]/95 backdrop-blur-xl border-b border-white/[0.06] flex items-center justify-between px-4 shrink-0 z-20 gap-3">
+        {/* Left: Back + Page Title & Status */}
+        <div className="flex items-center gap-3 min-w-0">
+          <button
             onClick={() => router.push('/dashboard/landing-pages')}
-            className="p-2 rounded-lg hover:bg-brand-border/50 text-brand-muted hover:text-brand-text transition-colors mr-2"
-            title="Back to Dashboard"
+            className="p-2 rounded-xl bg-brand-surface border border-brand-border hover:border-brand-accent text-brand-muted hover:text-brand-text transition-colors"
+            title="Back to Landing Pages"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          
-          <div className="flex bg-brand-bg rounded-lg p-1 w-full">
-            <button 
-              onClick={() => setLeftTab('blocks')}
-              className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all flex items-center justify-center gap-2 ${leftTab === 'blocks' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-brand-text truncate max-w-[180px]">
+                {pageMeta.title || 'Untitled Landing Page'}
+              </span>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${isDirty ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`}
+                title={isDirty ? 'Unsaved changes' : 'All changes saved'}
+              />
+            </div>
+            {pageMeta.slug && (
+              <div className="text-[11px] text-brand-muted font-mono truncate">
+                /lp/{pageMeta.slug}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Center: Viewport Switcher + Undo/Redo + Preview + Code */}
+        <div className="flex items-center gap-2">
+          <div className="flex items-center bg-[#0A0A0B] rounded-xl border border-brand-border p-1">
+            <button
+              onClick={() => switchDevice('Desktop')}
+              className={`p-1.5 rounded-lg transition-all ${device === 'Desktop' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+              title="Desktop View"
             >
-              <Layout className="w-3.5 h-3.5" /> Add
+              <Monitor className="w-4 h-4" />
             </button>
-            <button 
+            <button
+              onClick={() => switchDevice('Tablet')}
+              className={`p-1.5 rounded-lg transition-all ${device === 'Tablet' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+              title="Tablet View"
+            >
+              <Tablet className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => switchDevice('Mobile portrait')}
+              className={`p-1.5 rounded-lg transition-all ${device === 'Mobile portrait' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+              title="Mobile View"
+            >
+              <Smartphone className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="hidden md:flex items-center bg-[#0A0A0B] rounded-xl border border-brand-border p-1">
+            <button
+              onClick={() => editor?.UndoManager.undo()}
+              className="p-1.5 rounded-lg text-brand-muted hover:text-brand-text hover:bg-brand-surface transition-colors"
+              title="Undo"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => editor?.UndoManager.redo()}
+              className="p-1.5 rounded-lg text-brand-muted hover:text-brand-text hover:bg-brand-surface transition-colors"
+              title="Redo"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+            <div className="w-px h-4 bg-brand-border mx-1" />
+            <button
+              onClick={togglePreview}
+              className={`p-1.5 rounded-lg transition-colors ${isPreview ? 'bg-brand-accent/20 text-brand-accent' : 'text-brand-muted hover:text-brand-text hover:bg-brand-surface'}`}
+              title="Toggle Preview"
+            >
+              {isPreview ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={openCodeModal}
+              className="p-1.5 rounded-lg text-brand-muted hover:text-brand-text hover:bg-brand-surface transition-colors"
+              title="Custom HTML / CSS / JS"
+            >
+              <Code className="w-4 h-4" />
+            </button>
+            <button
+              onClick={handleClearCanvas}
+              className="p-1.5 rounded-lg text-brand-muted hover:text-red-400 hover:bg-brand-surface transition-colors"
+              title="Clear Canvas"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Assignee + Live + Save + Publish */}
+        <div className="flex items-center gap-2">
+          <div className="hidden xl:flex items-center gap-1.5 bg-[#0A0A0B] border border-brand-border rounded-xl px-2.5 py-1.5">
+            <UserCheck className="w-3.5 h-3.5 text-brand-accent shrink-0" />
+            <select
+              value={pageMeta.assigned_user_id || ''}
+              onChange={(e) => handleAssignPerson(e.target.value)}
+              title="Assign LP Owner"
+              className="bg-transparent text-xs font-semibold text-brand-text focus:outline-none max-w-[130px]"
+            >
+              <option value="" className="bg-brand-surface">Unassigned</option>
+              {teamMembers.map((m) => (
+                <option key={m.id} value={m.id} className="bg-brand-surface">
+                  {m.full_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {pageMeta.slug && (
+            <a
+              href={`/lp/${pageMeta.slug}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-2 bg-brand-surface border border-brand-border text-brand-text font-semibold text-xs rounded-xl hover:border-brand-accent transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Live
+            </a>
+          )}
+
+          <button
+            onClick={() => handleSave(false)}
+            disabled={isSaving || isPublishing}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-brand-surface border border-brand-border text-brand-text font-bold text-xs rounded-xl hover:border-brand-accent disabled:opacity-50 transition-colors"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {isSaving ? 'Saving...' : 'Save'}
+          </button>
+
+          <button
+            onClick={() => handleSave(true)}
+            disabled={isSaving || isPublishing}
+            className="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-[#C2496B] to-[#A93858] text-white font-bold text-xs rounded-xl hover:opacity-95 disabled:opacity-50 transition-all shadow-lg shadow-[#C2496B]/25"
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            {isPublishing ? 'Publishing...' : 'Publish'}
+          </button>
+        </div>
+      </header>
+
+      {/* ═══ WORKSPACE ═══ */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+
+      {/* Left Studio Sidebar: Blocks, Layers, Theme */}
+      {!isPreview && (
+      <div className="w-72 flex flex-col shrink-0 bg-[#121214] border-r border-white/[0.06] z-10">
+        <div className="p-3 border-b border-white/[0.06] space-y-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsBlockPickerOpen(true)}
+            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#C2496B] to-[#A93858] text-white text-xs font-bold hover:opacity-95 transition-all flex items-center justify-center gap-2 shadow-md shadow-[#C2496B]/20"
+          >
+            <Plus className="w-4 h-4" />
+            Choose Blocks (1–24)
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsBookingModalOpen(true)}
+            className="w-full py-2 px-3 rounded-xl bg-[#1A1A1D] border border-brand-border hover:border-brand-accent text-brand-text text-xs font-semibold transition-colors flex items-center justify-center gap-2"
+          >
+            <CalendarCheck className="w-3.5 h-3.5 text-brand-accent" />
+            Configure Booking Form
+          </button>
+        </div>
+
+        <div className="px-3 py-2 border-b border-white/[0.06] shrink-0">
+          <div className="flex bg-[#0A0A0B] rounded-xl p-1 w-full border border-brand-border">
+            <button
+              onClick={() => setLeftTab('blocks')}
+              className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${leftTab === 'blocks' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+            >
+              <Layout className="w-3.5 h-3.5" /> Blocks
+            </button>
+            <button
               onClick={() => setLeftTab('layers')}
-              className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all flex items-center justify-center gap-2 ${leftTab === 'layers' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+              className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${leftTab === 'layers' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
             >
               <Layers className="w-3.5 h-3.5" /> Layers
             </button>
+            <button
+              onClick={() => setLeftTab('theme')}
+              className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 ${leftTab === 'theme' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+            >
+              <Palette className="w-3.5 h-3.5" /> Theme
+            </button>
           </div>
         </div>
+
         <div className="flex-1 overflow-y-auto custom-scrollbar relative">
            <div id="blocks-container" className={`absolute inset-0 p-3 ${leftTab === 'blocks' ? 'block' : 'hidden'}`}></div>
            <div id="layers-container" className={`absolute inset-0 ${leftTab === 'layers' ? 'block' : 'hidden'}`}></div>
+           <div className={`p-4 space-y-5 ${leftTab === 'theme' ? 'block' : 'hidden'}`}>
+             <div>
+               <div className="text-[10px] font-bold uppercase tracking-wider text-brand-muted mb-2.5 flex items-center gap-1.5">
+                 <Sparkles className="w-3.5 h-3.5 text-brand-accent" /> Accent Color Preset
+               </div>
+               <div className="grid grid-cols-5 gap-2">
+                 {['#C2496B', '#C8A464', '#10B981', '#3B82F6', '#8B5CF6'].map((clr) => (
+                   <button
+                     key={clr}
+                     type="button"
+                     onClick={() => applyGlobalTheme(clr, themeFont, isRtl)}
+                     style={{ backgroundColor: clr }}
+                     className={`h-8 rounded-lg border-2 transition-transform hover:scale-105 ${themeAccent === clr ? 'border-white scale-105' : 'border-transparent'}`}
+                     title={clr}
+                   />
+                 ))}
+               </div>
+             </div>
+
+             <div>
+               <label className="block text-[10px] font-bold uppercase tracking-wider text-brand-muted mb-2">
+                 Global Font Family
+               </label>
+               <select
+                 value={themeFont}
+                 onChange={(e) => applyGlobalTheme(themeAccent, e.target.value, isRtl)}
+                 className="w-full p-2.5 rounded-xl bg-[#0A0A0B] border border-brand-border text-xs text-brand-text focus:border-brand-accent focus:outline-none"
+               >
+                 <option value="Inter, system-ui, sans-serif">Inter (Modern Sans)</option>
+                 <option value="'DM Sans', system-ui, sans-serif">DM Sans (Clean)</option>
+                 <option value="Georgia, serif">Georgia (Luxury Editorial)</option>
+                 <option value="'Cairo', 'Tahoma', sans-serif">Cairo (Arabic / Bilingual)</option>
+               </select>
+             </div>
+
+             <div className="flex items-center justify-between p-3 rounded-xl bg-[#0A0A0B] border border-brand-border">
+               <div>
+                 <div className="text-xs font-bold text-brand-text">RTL Direction</div>
+                 <div className="text-[11px] text-brand-muted">Enable for Arabic pages</div>
+               </div>
+               <button
+                 type="button"
+                 onClick={() => applyGlobalTheme(themeAccent, themeFont, !isRtl)}
+                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${isRtl ? 'bg-brand-accent text-white' : 'bg-brand-surface text-brand-muted'}`}
+               >
+                 {isRtl ? 'RTL ON' : 'LTR'}
+               </button>
+             </div>
+           </div>
         </div>
       </div>
+      )}
 
       {/* Center Canvas */}
-      <div className="flex-1 flex flex-col min-w-0 relative">
-        {/* Topbar inside Center */}
-        <div className="h-14 bg-brand-surface border-b border-brand-border flex items-center justify-center px-4 shrink-0 relative z-10">
-          <div className="flex items-center bg-brand-bg rounded-lg border border-brand-border p-1">
-            <button onClick={() => editor?.setDevice('Desktop')} className="p-1.5 rounded-md hover:bg-brand-surface text-brand-muted hover:text-brand-text transition-colors" title="Desktop View">
-              <Monitor className="w-4 h-4" />
-            </button>
-            <button onClick={() => editor?.setDevice('Mobile portrait')} className="p-1.5 rounded-md hover:bg-brand-surface text-brand-muted hover:text-brand-text transition-colors" title="Mobile View">
-              <Smartphone className="w-4 h-4" />
-            </button>
-            <div className="w-px h-4 bg-brand-border mx-1"></div>
-            <button onClick={openCodeModal} className="p-1.5 rounded-md hover:bg-brand-surface text-brand-muted hover:text-brand-text transition-colors" title="Inject HTML/CSS">
-              <Code className="w-4 h-4" />
-            </button>
-          </div>
-          
-          <div className="absolute right-4 top-1/2 -translate-y-1/2">
-            <button 
-              onClick={handleSave}
-              disabled={isSaving}
-              className="flex items-center gap-2 px-4 py-2 bg-brand-accent text-white font-bold text-sm rounded-lg hover:bg-brand-accent/90 disabled:opacity-50 transition-colors"
-            >
-              <Save className="w-4 h-4" />
-              {isSaving ? 'Saving...' : 'Save'}
-            </button>
-          </div>
-        </div>
-        
-        {/* Canvas */}
-        <div id="gjs" ref={editorRef} className="flex-1 w-full bg-brand-bg"></div>
+      <div className="flex-1 flex flex-col min-w-0 relative bg-[#0A0A0B]">
+        <div id="gjs" ref={editorRef} className="flex-1 w-full h-full"></div>
       </div>
 
-      {/* Right Sidebar: Styles */}
-      <div className="w-72 flex flex-col shrink-0 bg-brand-surface border-l border-brand-border z-10">
-        <div className="h-14 flex items-center border-b border-brand-border px-2 shrink-0">
-          <div className="flex bg-brand-bg rounded-lg p-1 w-full">
+      {/* Right Sidebar: Edit, Styles & Settings */}
+      {!isPreview && (
+      <div className="w-80 flex flex-col shrink-0 bg-[#121214] border-l border-white/[0.06] z-10">
+        <div className="p-3 border-b border-white/[0.06] shrink-0">
+          <div className="flex bg-[#0A0A0B] rounded-xl p-1 w-full border border-brand-border">
+            <button 
+              onClick={() => setRightTab('edit')}
+              className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all ${rightTab === 'edit' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+            >
+              Edit
+            </button>
             <button 
               onClick={() => setRightTab('styles')}
-              className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all ${rightTab === 'styles' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+              className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all ${rightTab === 'styles' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
             >
               Styles
             </button>
             <button 
               onClick={() => setRightTab('settings')}
-              className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all ${rightTab === 'settings' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
+              className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all ${rightTab === 'settings' ? 'bg-brand-surface text-brand-accent shadow-sm' : 'text-brand-muted hover:text-brand-text'}`}
             >
-              Settings
+              Traits
             </button>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto custom-scrollbar relative">
+           <div className={`p-4 ${rightTab === 'edit' ? 'block' : 'hidden'}`}>
+             <ElementInspector editor={editor} selectedComponent={selectedComponent} />
+           </div>
            <div id="styles-container" className={`absolute inset-0 p-4 ${rightTab === 'styles' ? 'block' : 'hidden'}`}></div>
            <div id="traits-container" className={`absolute inset-0 p-4 ${rightTab === 'settings' ? 'block' : 'hidden'}`}></div>
         </div>
+      </div>
+      )}
+
       </div>
       
       {/* Code Injection Modal */}
@@ -327,6 +690,72 @@ export default function BuilderEditor({ pageId }) {
                 <Code className="w-4 h-4" />
                 Inject Code
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <BlockPickerModal
+        isOpen={isBlockPickerOpen}
+        onClose={() => setIsBlockPickerOpen(false)}
+        onAddBlocks={handleAddBlocks}
+        onOpenBookingConfig={() => setIsBookingModalOpen(true)}
+      />
+
+      <BookingFormConfigModal
+        isOpen={isBookingModalOpen}
+        onClose={() => setIsBookingModalOpen(false)}
+        initialConfig={bookingConfig}
+        teamMembers={teamMembers}
+        onApply={handleApplyBookingConfig}
+      />
+
+      {isPublishModalOpen && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="bg-brand-surface border border-brand-border w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-brand-text">Landing Page Published!</h3>
+                <p className="text-xs text-brand-muted">Your page is live and tracking viewers, unsubmitted forms &amp; leads.</p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-brand-bg border border-brand-border flex items-center justify-between gap-2">
+              <code className="text-xs text-brand-accent truncate">
+                {typeof window !== 'undefined' ? `${window.location.origin}/lp/${pageMeta.slug}` : `/lp/${pageMeta.slug}`}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/lp/${pageMeta.slug}`;
+                  navigator.clipboard.writeText(url);
+                  toast.success('Live URL copied!');
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-brand-surface border border-brand-border hover:border-brand-accent text-xs font-bold text-brand-text flex items-center gap-1 shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsPublishModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-brand-muted hover:text-brand-text"
+              >
+                Close
+              </button>
+              <a
+                href={`/lp/${pageMeta.slug}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-5 py-2.5 rounded-xl bg-brand-accent text-white text-xs font-bold hover:bg-brand-accent/90 flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Open Live Page
+              </a>
             </div>
           </div>
         </div>

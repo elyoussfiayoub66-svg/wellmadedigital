@@ -2,18 +2,20 @@
 
 import { useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { Plus, LayoutTemplate, MoreVertical, Edit, ExternalLink, Trash2 } from 'lucide-react';
+import { Plus, LayoutTemplate, Trash2, BarChart3, UserCheck } from 'lucide-react';
 import Link from 'next/link';
 import { toast, Toaster } from 'react-hot-toast';
 import { useRouter } from 'next/navigation';
 
 export default function LandingPages() {
   const [pages, setPages] = useState([]);
+  const [teamMembers, setTeamMembers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newPageTitle, setNewPageTitle] = useState('');
+  const [newPageAssignee, setNewPageAssignee] = useState('');
   const [isCreating, setIsCreating] = useState(false);
 
   const router = useRouter();
@@ -26,13 +28,20 @@ export default function LandingPages() {
   const fetchPages = async () => {
     try {
       setIsLoading(true);
-      const { data, error } = await supabase
-        .from('landing_pages')
-        .select('*, profiles(full_name)')
-        .order('created_at', { ascending: false });
+      const [{ data, error }, { data: profiles }] = await Promise.all([
+        supabase
+          .from('landing_pages')
+          .select('*, profiles(id, full_name)')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('profiles')
+          .select('id, full_name')
+          .order('full_name', { ascending: true }),
+      ]);
 
       if (error && error.code !== '42P01') throw error; // Ignore if table doesn't exist yet
       if (data) setPages(data);
+      if (profiles) setTeamMembers(profiles);
     } catch (error) {
       console.error('Error fetching landing pages:', error);
       toast.error('Failed to load landing pages. Ensure you ran the SQL script.');
@@ -41,8 +50,26 @@ export default function LandingPages() {
     }
   };
 
+  const handleAssignPerson = async (pageId, userId) => {
+    try {
+      const { error } = await supabase
+        .from('landing_pages')
+        .update({ assigned_user_id: userId || null, updated_at: new Date().toISOString() })
+        .eq('id', pageId);
+      if (error) throw error;
+      const member = teamMembers.find((m) => m.id === userId) || null;
+      setPages((prev) =>
+        prev.map((p) => (p.id === pageId ? { ...p, assigned_user_id: userId || null, profiles: member } : p))
+      );
+      toast.success('Assignee updated');
+    } catch (err) {
+      toast.error('Failed to update assignee');
+    }
+  };
+
   const openCreateModal = () => {
     setNewPageTitle('');
+    setNewPageAssignee('');
     setIsModalOpen(true);
   };
 
@@ -60,7 +87,7 @@ export default function LandingPages() {
         .insert([{ 
           title: newPageTitle.trim(), 
           slug, 
-          assigned_user_id: user?.id 
+          assigned_user_id: newPageAssignee || user?.id 
         }])
         .select()
         .single();
@@ -98,13 +125,22 @@ export default function LandingPages() {
           <h1 className="text-2xl font-bold text-brand-text tracking-tight">Landing Pages</h1>
           <p className="text-brand-muted text-sm mt-1">Design custom pages to capture leads.</p>
         </div>
-        <button
-          onClick={openCreateModal}
-          className="flex items-center gap-2 rounded-xl bg-brand-accent px-5 py-2.5 text-sm font-bold text-white transition-all hover:bg-brand-accent/90"
-        >
-          <Plus className="h-4 w-4" />
-          Create New Page
-        </button>
+        <div className="flex items-center gap-3">
+          <Link
+            href="/dashboard/lp-analytics"
+            className="flex items-center gap-2 rounded-xl border border-brand-border bg-brand-surface px-4 py-2.5 text-sm font-bold text-brand-text hover:border-brand-accent transition-all"
+          >
+            <BarChart3 className="h-4 w-4 text-brand-accent" />
+            LP Performance &amp; Stats
+          </Link>
+          <button
+            onClick={openCreateModal}
+            className="flex items-center gap-2 rounded-xl bg-brand-accent px-5 py-2.5 text-sm font-bold text-white transition-all hover:bg-brand-accent/90"
+          >
+            <Plus className="h-4 w-4" />
+            Create New Page
+          </button>
+        </div>
       </div>
 
       {isLoading ? (
@@ -155,9 +191,23 @@ export default function LandingPages() {
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
-                <div className="mt-4 pt-4 border-t border-brand-border flex items-center justify-between text-xs text-brand-text/60">
-                  <span>Assigned to: {page.profiles?.full_name || 'Self'}</span>
-                  <span>{new Date(page.created_at).toLocaleDateString()}</span>
+                <div className="mt-4 pt-4 border-t border-brand-border flex items-center justify-between gap-2 text-xs text-brand-text/60">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <UserCheck className="w-3.5 h-3.5 text-brand-accent shrink-0" />
+                    <select
+                      value={page.assigned_user_id || ''}
+                      onChange={(e) => handleAssignPerson(page.id, e.target.value)}
+                      className="bg-brand-bg border border-brand-border rounded-lg px-2 py-1 text-xs text-brand-text font-medium focus:outline-none focus:border-brand-accent truncate max-w-[150px]"
+                    >
+                      <option value="">Unassigned</option>
+                      {teamMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name || m.email}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <span className="shrink-0">{new Date(page.created_at).toLocaleDateString()}</span>
                 </div>
               </div>
             </div>
@@ -186,6 +236,22 @@ export default function LandingPages() {
                       onChange={(e) => setNewPageTitle(e.target.value)}
                       className="w-full rounded-xl border border-brand-border bg-brand-bg/50 px-4 py-3 text-brand-text font-medium focus:border-brand-accent focus:bg-brand-surface focus:outline-none focus:ring-2 focus:ring-brand-accent/20 transition-all"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-brand-muted mb-2">Assign To (Person)</label>
+                    <select
+                      value={newPageAssignee}
+                      onChange={(e) => setNewPageAssignee(e.target.value)}
+                      className="w-full rounded-xl border border-brand-border bg-brand-bg/50 px-4 py-3 text-brand-text font-medium focus:border-brand-accent focus:bg-brand-surface focus:outline-none transition-all"
+                    >
+                      <option value="">Myself (Default)</option>
+                      {teamMembers.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.full_name || m.email}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   
                   <div className="flex items-center justify-end gap-3 pt-4">

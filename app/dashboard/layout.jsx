@@ -147,6 +147,7 @@ export default function DashboardLayout({ children }) {
     { name: 'Case Studies', href: '/dashboard/case-studies', icon: TrendingUp },
     { name: 'Calculator',   href: '/dashboard/pricing-calculator', icon: Calculator },
     { name: 'Landing Pages',href: '/dashboard/landing-pages', icon: LayoutTemplate },
+    { name: 'LP Analytics', href: '/dashboard/lp-analytics',    icon: TrendingUp },
     { name: 'Pixel Config', href: '/dashboard/pixels',        icon: Activity },
     { name: 'Profile',      href: '/dashboard/profile',      icon: User },
     { name: 'Settings',     href: '/dashboard/settings',     icon: Settings },

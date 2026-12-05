@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { notFound } from 'next/navigation';
+import LPClientRuntime from '@/components/lp/LPClientRuntime';
 
 // Create a server-side Supabase client for static generation / fetching
 const supabase = createClient(
@@ -7,7 +8,8 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
-export const revalidate = 60; // Revalidate every minute if using ISR
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function generateMetadata({ params }) {
   const resolvedParams = await params;
@@ -28,7 +30,7 @@ export default async function CustomLandingPage({ params }) {
 
   const { data: page, error } = await supabase
     .from('landing_pages')
-    .select('html_content, css_content, title')
+    .select('id, html_content, css_content, title')
     .eq('slug', slug)
     .single();
 
@@ -48,10 +50,17 @@ export default async function CustomLandingPage({ params }) {
   }
 
   return (
-    <div className="grapesjs-page">
-      <style dangerouslySetInnerHTML={{ __html: page.css_content || '' }} />
+    <div className="grapesjs-page min-h-screen bg-[#0E0E0F] text-[#F7F5F0] font-sans antialiased">
+      <style dangerouslySetInnerHTML={{ __html: `
+        html, body { background-color: #0E0E0F; color: #F7F5F0; font-family: Inter, system-ui, -apple-system, sans-serif; margin: 0; padding: 0; }
+        * { box-sizing: border-box; }
+        .lp-video-wrapper { position: relative; width: 100%; padding-bottom: 56.25%; height: 0; overflow: hidden; }
+        .lp-video-wrapper iframe, .lp-video-wrapper video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
+        ${page.css_content || ''}
+      ` }} />
       <div dangerouslySetInnerHTML={{ __html: pureHtml }} />
       {pureJs && <script dangerouslySetInnerHTML={{ __html: pureJs }} />}
+      <LPClientRuntime landingPageId={page.id} slug={slug} />
     </div>
   );
 }
