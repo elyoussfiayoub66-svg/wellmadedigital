@@ -19,6 +19,11 @@ import BlockPickerModal from './BlockPickerModal';
 import BookingFormConfigModal from './BookingFormConfigModal';
 import ElementInspector from './ElementInspector';
 import { LP_BLOCKS, DEFAULT_BOOKING_CONFIG, generateBookingFormHtml } from '@/lib/lp/blocks';
+import {
+  REFERENCE_LP_BLOCKS,
+  REFERENCE_BOOKING_CONFIG,
+  getReferenceLpHtml,
+} from '@/lib/lp/referenceTemplate';
 
 export default function BuilderEditor({ pageId }) {
   const editorRef = useRef(null);
@@ -103,7 +108,7 @@ export default function BuilderEditor({ pageId }) {
         selectorManager: { appendTo: '#styles-container' },
       });
 
-      // Load data if exists
+      // Load data if exists, otherwise pre-populate with the Reference LP
       if (data.grapesjs_data) {
         e.loadProjectData(data.grapesjs_data);
         if (data.grapesjs_data.bookingConfig) {
@@ -112,9 +117,20 @@ export default function BuilderEditor({ pageId }) {
       } else if (data.html_content) {
         e.setComponents(data.html_content);
         e.setStyle(data.css_content);
+      } else {
+        setBookingConfig(REFERENCE_BOOKING_CONFIG);
+        e.setComponents(getReferenceLpHtml(REFERENCE_BOOKING_CONFIG));
       }
 
-      // Register all LP Blocks + Editable Booking Form in BlockManager
+      // Register Reference LP Blocks + all LP Blocks + Editable Booking Form in BlockManager
+      REFERENCE_LP_BLOCKS.forEach((b) => {
+        e.BlockManager.add(`lp-${b.id}`, {
+          label: b.name,
+          category: 'Reference Blocks',
+          content: b.html,
+        });
+      });
+
       LP_BLOCKS.forEach((b) => {
         e.BlockManager.add(`lp-${b.id}`, {
           label: `${b.number}. ${b.name}`,
@@ -132,16 +148,28 @@ export default function BuilderEditor({ pageId }) {
       e.on('load', () => {
         const doc = e.Canvas.getDocument();
         if (doc && doc.head) {
+          const fontLink = doc.createElement('link');
+          fontLink.rel = 'stylesheet';
+          fontLink.href =
+            'https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap';
+          doc.head.appendChild(fontLink);
+
           const baseStyle = doc.createElement('style');
           baseStyle.innerHTML = `
             html, body {
               background-color: #0E0E0F !important;
               color: #F7F5F0 !important;
-              font-family: Inter, system-ui, -apple-system, sans-serif !important;
+              font-family: 'Manrope', Inter, system-ui, -apple-system, sans-serif !important;
               margin: 0;
               padding: 0;
             }
             * { box-sizing: border-box; }
+            details > summary { list-style: none; }
+            details > summary::-webkit-details-marker { display: none; }
+            @keyframes toast-in { 0% { opacity: 0; transform: translateY(14px) scale(.96); } 100% { opacity: 1; transform: none; } }
+            @keyframes row-in { 0% { opacity: 0; transform: translateX(-10px); } 100% { opacity: 1; transform: none; } }
+            .toast-in { animation: toast-in .6s .3s cubic-bezier(.2,.8,.2,1) both; }
+            .row-in { animation: row-in .5s .5s cubic-bezier(.2,.8,.2,1) both; }
           `;
           doc.head.appendChild(baseStyle);
         }
@@ -507,6 +535,21 @@ export default function BuilderEditor({ pageId }) {
           >
             <CalendarCheck className="w-3.5 h-3.5 text-brand-accent" />
             Configure Booking Form
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!editor) return;
+              if (!confirm('Replace current canvas with the Reference LP template?')) return;
+              setBookingConfig(REFERENCE_BOOKING_CONFIG);
+              editor.setComponents(getReferenceLpHtml(REFERENCE_BOOKING_CONFIG));
+              setIsDirty(true);
+              toast.success('Reference LP loaded — edit, add, or delete any block');
+            }}
+            className="w-full py-2 px-3 rounded-xl bg-[#1A1A1D] border border-brand-border hover:border-[#C8A464] text-brand-muted hover:text-brand-text text-xs font-semibold transition-colors flex items-center justify-center gap-2"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#C8A464]" />
+            Load Reference LP
           </button>
         </div>
 

@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Navbar from '@/components/home/Navbar';
 import Footer from '@/components/home/Footer';
 import { createClient } from '@/lib/supabase/client';
 import * as meta from '@/lib/tracking/meta';
 import { trackPixelEvent } from '@/lib/tracking/pixels';
+import { getUpcomingDaysGrid, computeTwoDayWindow } from '@/lib/booking/twoDayWindow';
 import {
   ArrowUpRight,
   ArrowLeft,
@@ -65,10 +66,12 @@ export default function BookingPage() {
   const [step, setStep] = useState(1);
   const [status, setStatus] = useState('idle');
 
+  const upcomingDays = useMemo(() => getUpcomingDaysGrid(8), []);
+
   const [teamMembers, setTeamMembers] = useState([]);
-  const [availableSlots, setAvailableSlots] = useState([]);
-  const [memberAvailability, setMemberAvailability] = useState({});
-  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [slotsByDate, setSlotsByDate] = useState({});
+  const [memberAvailabilityByDate, setMemberAvailabilityByDate] = useState({});
+  const [loadingSlots, setLoadingSlots] = useState(true);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -112,56 +115,112 @@ export default function BookingPage() {
   const [debugErrors, setDebugErrors] = useState([]);
 
   useEffect(() => {
-    async function fetchSlots() {
-      if (!formData.meetingDate || teamMembers.length === 0) {
-        setAvailableSlots([]);
-        setMemberAvailability({});
+    let cancelled = false;
+
+    async function fetchUpcomingWindowSlots() {
+      if (teamMembers.length === 0) {
+        setSlotsByDate({});
+        setMemberAvailabilityByDate({});
         return;
       }
       setLoadingSlots(true);
       setDebugErrors([]);
+
       try {
-        let allSlots = new Set();
-        let availabilityMap = {};
-        let errs = [];
+        const nextSlotsByDate = {};
+        const nextMemberAvailByDate = {};
+        const errs = [];
 
         await Promise.all(
-          teamMembers.map(async (member) => {
-            try {
-              const res = await fetch(
-                `/api/availability?date=${formData.meetingDate}&assignee_id=${member.id}`
-              );
-              if (res.ok) {
-                const data = await res.json();
-                if (data.availableSlots) {
-                  data.availableSlots.forEach((slot) => {
-                    allSlots.add(slot);
-                    if (!availabilityMap[slot]) availabilityMap[slot] = [];
-                    availabilityMap[slot].push(member.id);
-                  });
+          upcomingDays.map(async (day) => {
+            const daySlots = new Set();
+            const dayMemberMap = {};
+
+            await Promise.all(
+              teamMembers.map(async (member) => {
+                try {
+                  const res = await fetch(
+                    `/api/availability?date=${day.ymd}&assignee_id=${member.id}`,
+                    { cache: 'no-store' }
+                  );
+                  if (res.ok) {
+                    const data = await res.json();
+                    if (Array.isArray(data.availableSlots)) {
+                      data.availableSlots.forEach((slot) => {
+                        daySlots.add(slot);
+                        if (!dayMemberMap[slot]) dayMemberMap[slot] = [];
+                        dayMemberMap[slot].push(member.id);
+                      });
+                    }
+                  } else {
+                    const text = await res.text();
+                    errs.push(`Member ${member.id} (${day.ymd}) API not ok: ${res.status} ${text}`);
+                  }
+                } catch (e) {
+                  errs.push(`Member ${member.id} (${day.ymd}) network error: ${e.message}`);
                 }
-              } else {
-                const text = await res.text();
-                errs.push(`Member ${member.id} API not ok: ${res.status} ${text}`);
-              }
-            } catch (e) {
-              errs.push(`Member ${member.id} network error: ${e.message}`);
-            }
+              })
+            );
+
+            nextSlotsByDate[day.ymd] = Array.from(daySlots).sort();
+            nextMemberAvailByDate[day.ymd] = dayMemberMap;
           })
         );
 
-        setAvailableSlots(Array.from(allSlots).sort());
-        setMemberAvailability(availabilityMap);
+        if (cancelled) return;
+
+        setSlotsByDate(nextSlotsByDate);
+        setMemberAvailabilityByDate(nextMemberAvailByDate);
         setDebugErrors(errs);
+
+        const { allowedDates, firstAvailableDate } = computeTwoDayWindow(
+          upcomingDays,
+          nextSlotsByDate,
+          2
+        );
+
+        setFormData((prev) => {
+          const validCurrent = prev.meetingDate && allowedDates.has(prev.meetingDate);
+          const targetDate = validCurrent ? prev.meetingDate : firstAvailableDate || '';
+          const targetSlots = targetDate ? nextSlotsByDate[targetDate] || [] : [];
+          return {
+            ...prev,
+            meetingDate: targetDate,
+            meetingTime: targetSlots.includes(prev.meetingTime) ? prev.meetingTime : '',
+          };
+        });
       } catch (err) {
-        console.error('Fetch error:', err);
-        setDebugErrors([err.message]);
+        if (!cancelled) {
+          console.error('Fetch error:', err);
+          setDebugErrors([err.message]);
+        }
       } finally {
-        setLoadingSlots(false);
+        if (!cancelled) {
+          setLoadingSlots(false);
+        }
       }
     }
-    fetchSlots();
-  }, [formData.meetingDate, teamMembers]);
+
+    fetchUpcomingWindowSlots();
+    return () => {
+      cancelled = true;
+    };
+  }, [teamMembers, upcomingDays]);
+
+  const { allowedDates } = useMemo(
+    () => computeTwoDayWindow(upcomingDays, slotsByDate, 2),
+    [upcomingDays, slotsByDate]
+  );
+
+  const availableSlots = useMemo(
+    () => (formData.meetingDate ? slotsByDate[formData.meetingDate] || [] : []),
+    [formData.meetingDate, slotsByDate]
+  );
+
+  const memberAvailability = useMemo(
+    () => (formData.meetingDate ? memberAvailabilityByDate[formData.meetingDate] || {} : {}),
+    [formData.meetingDate, memberAvailabilityByDate]
+  );
 
   const updateForm = (key, value) => {
     setFormData((prev) => ({ ...prev, [key]: value }));
@@ -172,6 +231,10 @@ export default function BookingPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!formData.meetingDate || !allowedDates.has(formData.meetingDate)) {
+      alert('Please select one of the available days.');
+      return;
+    }
     if (!formData.meetingTime) {
       alert('Please select a time slot.');
       return;
@@ -484,21 +547,74 @@ export default function BookingPage() {
                   {step === 2 && (
                     <div className="space-y-6">
                       <div className="space-y-3">
-                        <label className="inline-flex items-center gap-2 text-[11px] uppercase tracking-widest font-bold text-[#F7F5F0]/60">
-                          <Calendar className="w-3.5 h-3.5 text-[#C2496B]" />
-                          <span>Preferred Meeting Date</span>
-                        </label>
-                        <input
-                          required
-                          type="date"
-                          min={new Date().toISOString().split('T')[0]}
-                          value={formData.meetingDate}
-                          onChange={(e) => {
-                            updateForm('meetingDate', e.target.value);
-                            updateForm('meetingTime', '');
-                          }}
-                          className="w-full bg-[#0E0E0F]/85 border border-[#F7F5F0]/12 rounded-2xl px-4 py-3.5 text-[#F7F5F0] focus:outline-none focus:border-[#C2496B] transition-all cursor-pointer"
-                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 text-[11px] uppercase tracking-widest font-bold text-[#F7F5F0]/60">
+                            <Calendar className="w-3.5 h-3.5 text-[#C2496B]" />
+                            <span>Choose a Day</span>
+                          </label>
+                          <span className="text-[11px] text-[#F7F5F0]/45">
+                            Next 2 available days only
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-2.5">
+                          {upcomingDays.map((day) => {
+                            const isAllowed = allowedDates.has(day.ymd);
+                            const isSelected = formData.meetingDate === day.ymd && isAllowed;
+                            return (
+                              <button
+                                key={day.ymd}
+                                type="button"
+                                disabled={!isAllowed || loadingSlots}
+                                onClick={() => {
+                                  if (!isAllowed) return;
+                                  updateForm('meetingDate', day.ymd);
+                                  updateForm('meetingTime', '');
+                                }}
+                                className={`flex flex-col items-center justify-center rounded-xl border px-2 py-3 text-center transition-all ${
+                                  isSelected
+                                    ? 'border-[#C2496B] bg-[#C2496B]/15 text-[#F7F5F0] shadow-[0_0_0_1px_rgba(194,73,107,0.45)] cursor-pointer'
+                                    : isAllowed
+                                    ? 'border-[#F7F5F0]/15 bg-[#0E0E0F]/85 text-[#F7F5F0] hover:border-[#C2496B]/60 cursor-pointer'
+                                    : 'border-[#F7F5F0]/5 bg-[#0E0E0F]/40 text-[#F7F5F0]/25 opacity-45 cursor-not-allowed'
+                                }`}
+                              >
+                                <span
+                                  className={`text-[10px] font-semibold uppercase tracking-wider ${
+                                    isSelected
+                                      ? 'text-[#C2496B]'
+                                      : isAllowed
+                                      ? 'text-[#F7F5F0]/60'
+                                      : 'text-[#F7F5F0]/30'
+                                  }`}
+                                >
+                                  {day.weekday}
+                                </span>
+                                <span
+                                  className={`mt-0.5 text-lg font-bold leading-tight ${
+                                    isSelected
+                                      ? 'text-[#C2496B]'
+                                      : isAllowed
+                                      ? 'text-[#F7F5F0]'
+                                      : 'text-[#F7F5F0]/35'
+                                  }`}
+                                >
+                                  {day.dayNum}
+                                </span>
+                                <span
+                                  className={`text-[11px] ${
+                                    isSelected
+                                      ? 'text-[#C2496B]/90'
+                                      : isAllowed
+                                      ? 'text-[#F7F5F0]/55'
+                                      : 'text-[#F7F5F0]/25'
+                                  }`}
+                                >
+                                  {day.month}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       {formData.meetingDate && (

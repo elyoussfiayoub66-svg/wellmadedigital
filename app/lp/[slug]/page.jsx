@@ -51,9 +51,24 @@ export default async function CustomLandingPage({ params }) {
 
   return (
     <div className="grapesjs-page min-h-screen bg-[#0E0E0F] text-[#F7F5F0] font-sans antialiased">
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap"
+      />
       <style dangerouslySetInnerHTML={{ __html: `
-        html, body { background-color: #0E0E0F; color: #F7F5F0; font-family: Inter, system-ui, -apple-system, sans-serif; margin: 0; padding: 0; }
+        html, body { background-color: #0E0E0F; color: #F7F5F0; font-family: 'Manrope', Inter, system-ui, -apple-system, sans-serif; margin: 0; padding: 0; scroll-behavior: smooth; }
         * { box-sizing: border-box; }
+        details > summary { list-style: none; }
+        details > summary::-webkit-details-marker { display: none; }
+        @media (prefers-reduced-motion: no-preference) {
+          @keyframes toast-in { 0% { opacity: 0; transform: translateY(14px) scale(.96); } 100% { opacity: 1; transform: none; } }
+          @keyframes row-in { 0% { opacity: 0; transform: translateX(-10px); } 100% { opacity: 1; transform: none; } }
+          .toast-in { animation: toast-in .6s .4s cubic-bezier(.2,.8,.2,1) both; }
+          .row-in { animation: row-in .5s .6s cubic-bezier(.2,.8,.2,1) both; }
+        }
+        @media (max-width: 639px) {
+          .ref-hide-mobile { display: none !important; }
+        }
         .lp-video-wrapper { position: relative; width: 100%; padding-bottom: 56.25%; height: 0; overflow: hidden; }
         .lp-video-wrapper iframe, .lp-video-wrapper video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; }
         ${page.css_content || ''}

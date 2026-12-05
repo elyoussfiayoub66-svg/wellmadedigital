@@ -18,105 +18,114 @@ import {
 import { submitTravelAgencyBooking } from '@/app/actions/travel-agencies';
 import * as meta from '@/lib/tracking/meta';
 import { trackPixelEvent } from '@/lib/tracking/pixels';
+import { getUpcomingDaysGrid, computeTwoDayWindow } from '@/lib/booking/twoDayWindow';
 
 const TARGET_EMAIL = 'scaleup.eliteagency@gmail.com';
 
-function formatDateYMD(date) {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(date.getUTCDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function getUpcomingDays(count = 7) {
-  const days = [];
-  const now = new Date();
-  for (let i = 0; i < count; i++) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + i));
-    const ymd = formatDateYMD(d);
-    const weekday = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
-    const dayNum = d.toLocaleDateString('en-US', { day: 'numeric', timeZone: 'UTC' });
-    const month = d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
-    days.push({
-      ymd,
-      label: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : weekday,
-      sub: `${month} ${dayNum}`,
-    });
-  }
-  return days;
-}
-
 export default function TravelDemoBookingForm() {
   const router = useRouter();
-  const upcomingDays = useMemo(() => getUpcomingDays(7), []);
-  const todayStr = upcomingDays[0].ymd;
+  const upcomingDays = useMemo(() => getUpcomingDaysGrid(8), []);
 
   const [formData, setFormData] = useState({
     name: '',
     phone: '',
     businessName: '',
-    meetingDate: todayStr,
+    meetingDate: '',
     meetingTime: '',
   });
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
   const [status, setStatus] = useState('idle'); // 'idle' | 'submitting' | 'success'
-  const [availableSlots, setAvailableSlots] = useState([]);
+  const [slotsByDate, setSlotsByDate] = useState({});
   const [loadingSlots, setLoadingSlots] = useState(true);
   const [slotsError, setSlotsError] = useState('');
-  const [hasAutoAdvanced, setHasAutoAdvanced] = useState(false);
 
-  const fetchSlotsForDate = useCallback(async (dateStr, { autoAdvanceIfEmpty = false } = {}) => {
-    if (!dateStr) {
-      setAvailableSlots([]);
-      setLoadingSlots(false);
-      return;
+  const { allowedDates } = useMemo(
+    () => computeTwoDayWindow(upcomingDays, slotsByDate, 2),
+    [upcomingDays, slotsByDate]
+  );
+
+  const availableSlots = useMemo(
+    () => (formData.meetingDate ? slotsByDate[formData.meetingDate] || [] : []),
+    [formData.meetingDate, slotsByDate]
+  );
+
+  const fetchWindowSlots = useCallback(async ({ showLoading = true } = {}) => {
+    if (showLoading) {
+      setLoadingSlots(true);
+      setSlotsError('');
     }
 
-    setLoadingSlots(true);
-    setSlotsError('');
-
     try {
-      const res = await fetch(
-        `/api/availability?date=${encodeURIComponent(dateStr)}&email=${encodeURIComponent(TARGET_EMAIL)}`,
-        { cache: 'no-store' }
+      const nextSlotsByDate = {};
+      let firstError = '';
+
+      await Promise.all(
+        upcomingDays.map(async (day) => {
+          try {
+            const res = await fetch(
+              `/api/availability?date=${encodeURIComponent(day.ymd)}&email=${encodeURIComponent(TARGET_EMAIL)}`,
+              { cache: 'no-store' }
+            );
+            const data = await res.json();
+            if (!res.ok) {
+              throw new Error(data.error || 'Could not load calendar slots.');
+            }
+            nextSlotsByDate[day.ymd] = Array.isArray(data.availableSlots)
+              ? [...data.availableSlots].sort()
+              : [];
+          } catch (err) {
+            if (!firstError) firstError = err.message || 'Failed to load available slots.';
+            nextSlotsByDate[day.ymd] = [];
+          }
+        })
       );
-      const data = await res.json();
 
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not load calendar slots.');
+      const { allowedDates: nextAllowed, firstAvailableDate } = computeTwoDayWindow(
+        upcomingDays,
+        nextSlotsByDate,
+        2
+      );
+
+      if (firstError && nextAllowed.size === 0) {
+        setSlotsError(firstError);
+      } else {
+        setSlotsError('');
       }
 
-      const slots = Array.isArray(data.availableSlots) ? [...data.availableSlots].sort() : [];
-
-      // On initial load, if today has no slots left, automatically jump to tomorrow
-      if (autoAdvanceIfEmpty && slots.length === 0 && dateStr === todayStr && !hasAutoAdvanced) {
-        setHasAutoAdvanced(true);
-        const tomorrowStr = upcomingDays[1]?.ymd;
-        if (tomorrowStr) {
-          setFormData((prev) => ({ ...prev, meetingDate: tomorrowStr, meetingTime: '' }));
-          return;
-        }
-      }
-
-      setAvailableSlots(slots);
-      setFormData((prev) => ({
-        ...prev,
-        meetingTime: slots.includes(prev.meetingTime) ? prev.meetingTime : '',
-      }));
+      setSlotsByDate(nextSlotsByDate);
+      setFormData((prev) => {
+        const validCurrent = prev.meetingDate && nextAllowed.has(prev.meetingDate);
+        const targetDate = validCurrent ? prev.meetingDate : firstAvailableDate || '';
+        const targetSlots = targetDate ? nextSlotsByDate[targetDate] || [] : [];
+        return {
+          ...prev,
+          meetingDate: targetDate,
+          meetingTime: targetSlots.includes(prev.meetingTime) ? prev.meetingTime : '',
+        };
+      });
     } catch (err) {
       console.error('Error fetching slots:', err);
-      setAvailableSlots([]);
+      setSlotsByDate({});
       setSlotsError(err.message || 'Failed to load available slots.');
     } finally {
       setLoadingSlots(false);
     }
-  }, [hasAutoAdvanced, todayStr, upcomingDays]);
+  }, [upcomingDays]);
 
   useEffect(() => {
-    fetchSlotsForDate(formData.meetingDate, { autoAdvanceIfEmpty: !hasAutoAdvanced });
-  }, [formData.meetingDate, fetchSlotsForDate, hasAutoAdvanced]);
+    let active = true;
+    const load = async () => {
+      await fetchWindowSlots({ showLoading: false });
+    };
+    if (active) {
+      load();
+    }
+    return () => {
+      active = false;
+    };
+  }, [fetchWindowSlots]);
 
   const updateField = (key, value) => {
     setFormData((prev) => ({ ...prev, [key]: value }));
@@ -142,8 +151,8 @@ export default function TravelDemoBookingForm() {
     if (formData.businessName.trim().length < 2) {
       errors.businessName = 'Please enter your travel agency name.';
     }
-    if (!formData.meetingDate) {
-      errors.meetingDate = 'Please select a date.';
+    if (!formData.meetingDate || !allowedDates.has(formData.meetingDate)) {
+      errors.meetingDate = 'Please select one of the available days.';
     }
     if (!formData.meetingTime) {
       errors.meetingTime = 'Please select an available time slot.';
@@ -172,7 +181,7 @@ export default function TravelDemoBookingForm() {
 
       if (!result.success) {
         if (result.code === 'SLOT_TAKEN') {
-          await fetchSlotsForDate(formData.meetingDate);
+          await fetchWindowSlots();
         }
         setSubmitError(result.error || 'Could not complete your booking. Please try again.');
         setStatus('idle');
@@ -329,45 +338,57 @@ export default function TravelDemoBookingForm() {
         {/* Date Picker */}
         <div className="pt-1">
           <div className="mb-2 flex items-center justify-between">
-            <label htmlFor="demo-date" className="text-xs font-medium text-[#C9C7C2]">
-              Select a Date <span className="text-[#C2496B]">*</span>
+            <label className="text-xs font-medium text-[#C9C7C2]">
+              Choose a Day <span className="text-[#C2496B]">*</span>
             </label>
-            <input
-              id="demo-date"
-              type="date"
-              min={todayStr}
-              value={formData.meetingDate}
-              onChange={(e) => {
-                setHasAutoAdvanced(true);
-                updateField('meetingDate', e.target.value);
-                updateField('meetingTime', '');
-              }}
-              className="rounded-lg border border-[#2A2A2B] bg-[#0E0E0F] px-2.5 py-1 text-xs text-[#F7F5F0] outline-none focus:border-[#C2496B] [color-scheme:dark]"
-            />
+            <span className="text-[11px] text-[#6B6A67]">
+              Next 2 available days only
+            </span>
           </div>
 
-          <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+          <div className="grid grid-cols-4 gap-2">
             {upcomingDays.map((day) => {
-              const isSelected = formData.meetingDate === day.ymd;
+              const isAllowed = allowedDates.has(day.ymd);
+              const isSelected = formData.meetingDate === day.ymd && isAllowed;
               return (
                 <button
                   key={day.ymd}
                   type="button"
+                  disabled={!isAllowed || loadingSlots}
                   onClick={() => {
-                    setHasAutoAdvanced(true);
+                    if (!isAllowed) return;
                     updateField('meetingDate', day.ymd);
                     updateField('meetingTime', '');
                   }}
-                  className={`flex flex-col items-center rounded-xl border px-1.5 py-2 text-center transition-all ${
+                  className={`flex flex-col items-center justify-center rounded-xl border px-1.5 py-2.5 text-center transition-all ${
                     isSelected
-                      ? 'border-[#C2496B] bg-[#C2496B]/15 text-[#F7F5F0] shadow-[0_0_0_1px_rgba(194,73,107,0.4)]'
-                      : 'border-[#2A2A2B] bg-[#0E0E0F] text-[#C9C7C2] hover:border-[#6B6A67]'
+                      ? 'border-[#C2496B] bg-[#C2496B]/15 text-[#F7F5F0] shadow-[0_0_0_1px_rgba(194,73,107,0.45)] cursor-pointer'
+                      : isAllowed
+                      ? 'border-[#2A2A2B] bg-[#0E0E0F] text-[#F7F5F0] hover:border-[#C2496B]/60 cursor-pointer'
+                      : 'border-[#2A2A2B]/50 bg-[#0E0E0F]/40 text-[#6B6A67]/40 opacity-45 cursor-not-allowed'
                   }`}
                 >
-                  <span className="text-[10px] font-semibold uppercase tracking-wide">
-                    {day.label}
+                  <span
+                    className={`text-[10px] font-semibold uppercase tracking-wider ${
+                      isSelected ? 'text-[#C2496B]' : isAllowed ? 'text-[#C9C7C2]' : 'text-[#6B6A67]/50'
+                    }`}
+                  >
+                    {day.weekday}
                   </span>
-                  <span className="mt-0.5 text-[11px] text-[#6B6A67]">{day.sub}</span>
+                  <span
+                    className={`mt-0.5 text-base font-bold leading-tight ${
+                      isSelected ? 'text-[#C2496B]' : isAllowed ? 'text-[#F7F5F0]' : 'text-[#6B6A67]/50'
+                    }`}
+                  >
+                    {day.dayNum}
+                  </span>
+                  <span
+                    className={`text-[11px] ${
+                      isSelected ? 'text-[#C2496B]/90' : isAllowed ? 'text-[#6B6A67]' : 'text-[#6B6A67]/40'
+                    }`}
+                  >
+                    {day.month}
+                  </span>
                 </button>
               );
             })}
@@ -386,7 +407,7 @@ export default function TravelDemoBookingForm() {
             </span>
             <button
               type="button"
-              onClick={() => fetchSlotsForDate(formData.meetingDate)}
+              onClick={() => fetchWindowSlots()}
               disabled={loadingSlots}
               className="inline-flex items-center gap-1 text-[11px] text-[#C9C7C2] hover:text-[#F7F5F0] disabled:opacity-50"
             >
@@ -409,7 +430,7 @@ export default function TravelDemoBookingForm() {
               <p className="text-xs text-red-200">{slotsError}</p>
               <button
                 type="button"
-                onClick={() => fetchSlotsForDate(formData.meetingDate)}
+                onClick={() => fetchWindowSlots()}
                 className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#2A2A2B] px-3 py-1.5 text-xs font-medium text-[#F7F5F0] hover:bg-[#3a3a3c]"
               >
                 <RefreshCw className="h-3 w-3" /> Try Again

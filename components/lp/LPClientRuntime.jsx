@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { getOrCreateVisitorId } from '@/lib/tracking/visitor';
 import { trackPixelEvent } from '@/lib/tracking/pixels';
+import { getUpcomingDaysGrid, computeTwoDayWindow } from '@/lib/booking/twoDayWindow';
 
 function parseUserAgentInfo() {
   if (typeof navigator === 'undefined') return { device: 'Unknown', browser: 'Unknown', os: 'Unknown' };
@@ -175,7 +176,8 @@ export default function LPClientRuntime({ landingPageId, slug }) {
       form.addEventListener('change', onFieldEvent);
       form.addEventListener('focusin', onFieldEvent);
 
-      // Live Calendar Date -> Availability Slots (Styled Buttons Grid + Legacy Select fallback)
+      // Live Calendar Date -> Availability Slots (2-Day Window Grid + Legacy Date Input fallback)
+      const daysGrid = form.querySelector('.lp-days-grid');
       const dateInput = form.querySelector('.lp-date-input, input[name="meeting_date"]');
       const timeSelect = form.querySelector('.lp-time-select, select[name="meeting_time"]');
       const slotsGrid = form.querySelector('.lp-time-slots-grid');
@@ -183,9 +185,6 @@ export default function LPClientRuntime({ landingPageId, slug }) {
       const slotStatus = form.querySelector('.lp-slot-status');
 
       if (dateInput && (slotsGrid || timeSelect)) {
-        const todayStr = new Date().toISOString().split('T')[0];
-        if (!dateInput.getAttribute('min')) dateInput.setAttribute('min', todayStr);
-
         const renderSlotButtons = (slots) => {
           if (!slotsGrid) return;
           if (timeHiddenInput) timeHiddenInput.value = '';
@@ -229,60 +228,168 @@ export default function LPClientRuntime({ landingPageId, slug }) {
           });
         };
 
-        // Initial state before date is picked
-        if (slotsGrid && !dateInput.value) {
-          slotsGrid.innerHTML =
-            '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#6B6A67; background:#1A1A1B; border-radius:10px; border:1px dashed #2A2A2B;">Pick a date above to view available time slots</div>';
-        }
+        if (daysGrid) {
+          // 8-day grid restricted to the first 2 days with available slots
+          const upcomingDays = getUpcomingDaysGrid(8);
+          let isCancelled = false;
+          cleanupFns.push(() => {
+            isCancelled = true;
+          });
 
-        const onDateChange = async () => {
-          const dateVal = dateInput.value;
-          if (!dateVal) {
-            if (timeSelect) timeSelect.innerHTML = '<option value="">Select a date first...</option>';
-            if (slotsGrid) {
-              if (slotStatus) slotStatus.textContent = 'Select a date above';
-              slotsGrid.innerHTML =
-                '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#6B6A67; background:#1A1A1B; border-radius:10px; border:1px dashed #2A2A2B;">Pick a date above to view available time slots</div>';
-            }
-            return;
-          }
-
-          if (timeSelect) timeSelect.innerHTML = '<option value="">Loading available slots...</option>';
+          if (slotStatus) slotStatus.textContent = 'Checking availability...';
           if (slotsGrid) {
-            if (slotStatus) slotStatus.textContent = 'Loading...';
             slotsGrid.innerHTML =
               '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#C9C7C2;">Loading available slots...</div>';
           }
 
-          try {
-            const res = await fetch(`/api/availability?date=${encodeURIComponent(dateVal)}`);
-            const json = await res.json();
-            const slots = (json.availableSlots || []).sort();
+          (async () => {
+            const slotsByDate = {};
+            await Promise.all(
+              upcomingDays.map(async (day) => {
+                try {
+                  const res = await fetch(`/api/availability?date=${encodeURIComponent(day.ymd)}`, {
+                    cache: 'no-store',
+                  });
+                  const json = await res.json();
+                  slotsByDate[day.ymd] = Array.isArray(json.availableSlots)
+                    ? [...json.availableSlots].sort()
+                    : [];
+                } catch {
+                  slotsByDate[day.ymd] = [];
+                }
+              })
+            );
 
-            if (slotsGrid) {
-              renderSlotButtons(slots);
-            }
-            if (timeSelect) {
-              if (slots.length === 0) {
-                timeSelect.innerHTML = '<option value="">No slots available on this date</option>';
-              } else {
-                timeSelect.innerHTML =
-                  '<option value="">Choose a time slot...</option>' +
-                  slots.map((s) => `<option value="${s}">${s}</option>`).join('');
+            if (isCancelled) return;
+
+            const { allowedDates, firstAvailableDate } = computeTwoDayWindow(
+              upcomingDays,
+              slotsByDate,
+              2
+            );
+
+            const selectDay = (ymd) => {
+              dateInput.value = ymd || '';
+              daysGrid.querySelectorAll('.lp-day-btn').forEach((btn) => {
+                const btnAllowed = btn.dataset.allowed === 'true';
+                const isSel = btn.dataset.ymd === ymd && btnAllowed;
+                btn.style.borderColor = isSel
+                  ? '#C2496B'
+                  : btnAllowed
+                  ? '#2A2A2B'
+                  : 'rgba(42,42,43,0.5)';
+                btn.style.background = isSel
+                  ? 'rgba(194,73,107,0.15)'
+                  : btnAllowed
+                  ? '#1A1A1B'
+                  : 'rgba(14,14,15,0.4)';
+                btn.style.color = isSel
+                  ? '#C2496B'
+                  : btnAllowed
+                  ? '#F7F5F0'
+                  : 'rgba(107,106,103,0.45)';
+              });
+              renderSlotButtons(ymd ? slotsByDate[ymd] || [] : []);
+            };
+
+            daysGrid.innerHTML = '';
+            upcomingDays.forEach((day) => {
+              const isAllowed = allowedDates.has(day.ymd);
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'lp-day-btn';
+              btn.dataset.ymd = day.ymd;
+              btn.dataset.allowed = isAllowed ? 'true' : 'false';
+              btn.disabled = !isAllowed;
+              btn.style.cssText = `display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px 6px; border-radius:12px; border:1px solid ${
+                isAllowed ? '#2A2A2B' : 'rgba(42,42,43,0.5)'
+              }; background:${
+                isAllowed ? '#1A1A1B' : 'rgba(14,14,15,0.4)'
+              }; color:${
+                isAllowed ? '#F7F5F0' : 'rgba(107,106,103,0.45)'
+              }; opacity:${isAllowed ? '1' : '0.45'}; cursor:${
+                isAllowed ? 'pointer' : 'not-allowed'
+              }; transition:all 0.15s;`;
+              btn.innerHTML = `
+                <span style="font-size:10px; font-weight:700; letter-spacing:0.06em;">${day.weekday}</span>
+                <span style="font-size:16px; font-weight:800; line-height:1.2; margin:2px 0;">${day.dayNum}</span>
+                <span style="font-size:11px; opacity:0.8;">${day.month}</span>
+              `;
+              if (isAllowed) {
+                btn.addEventListener('click', () => selectDay(day.ymd));
+              }
+              daysGrid.appendChild(btn);
+            });
+
+            if (firstAvailableDate) {
+              selectDay(firstAvailableDate);
+            } else {
+              if (slotStatus) slotStatus.textContent = 'No slots available';
+              if (slotsGrid) {
+                slotsGrid.innerHTML =
+                  '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#6B6A67; background:#1A1A1B; border-radius:10px; border:1px dashed #2A2A2B;">No available slots in the next few days.</div>';
               }
             }
-          } catch {
-            if (timeSelect) timeSelect.innerHTML = '<option value="">Could not load slots</option>';
-            if (slotsGrid) {
-              if (slotStatus) slotStatus.textContent = 'Error loading slots';
-              slotsGrid.innerHTML =
-                '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#F87171;">Could not load slots. Please try again.</div>';
-            }
-          }
-        };
+          })();
+        } else {
+          // Legacy <input type="date"> fallback
+          const todayStr = new Date().toISOString().split('T')[0];
+          if (!dateInput.getAttribute('min')) dateInput.setAttribute('min', todayStr);
 
-        dateInput.addEventListener('change', onDateChange);
-        cleanupFns.push(() => dateInput.removeEventListener('change', onDateChange));
+          if (slotsGrid && !dateInput.value) {
+            slotsGrid.innerHTML =
+              '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#6B6A67; background:#1A1A1B; border-radius:10px; border:1px dashed #2A2A2B;">Pick a date above to view available time slots</div>';
+          }
+
+          const onDateChange = async () => {
+            const dateVal = dateInput.value;
+            if (!dateVal) {
+              if (timeSelect) timeSelect.innerHTML = '<option value="">Select a date first...</option>';
+              if (slotsGrid) {
+                if (slotStatus) slotStatus.textContent = 'Select a date above';
+                slotsGrid.innerHTML =
+                  '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#6B6A67; background:#1A1A1B; border-radius:10px; border:1px dashed #2A2A2B;">Pick a date above to view available time slots</div>';
+              }
+              return;
+            }
+
+            if (timeSelect) timeSelect.innerHTML = '<option value="">Loading available slots...</option>';
+            if (slotsGrid) {
+              if (slotStatus) slotStatus.textContent = 'Loading...';
+              slotsGrid.innerHTML =
+                '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#C9C7C2;">Loading available slots...</div>';
+            }
+
+            try {
+              const res = await fetch(`/api/availability?date=${encodeURIComponent(dateVal)}`);
+              const json = await res.json();
+              const slots = (json.availableSlots || []).sort();
+
+              if (slotsGrid) {
+                renderSlotButtons(slots);
+              }
+              if (timeSelect) {
+                if (slots.length === 0) {
+                  timeSelect.innerHTML = '<option value="">No slots available on this date</option>';
+                } else {
+                  timeSelect.innerHTML =
+                    '<option value="">Choose a time slot...</option>' +
+                    slots.map((s) => `<option value="${s}">${s}</option>`).join('');
+                }
+              }
+            } catch {
+              if (timeSelect) timeSelect.innerHTML = '<option value="">Could not load slots</option>';
+              if (slotsGrid) {
+                if (slotStatus) slotStatus.textContent = 'Error loading slots';
+                slotsGrid.innerHTML =
+                  '<div style="grid-column:1/-1; padding:12px; text-align:center; font-size:12px; color:#F87171;">Could not load slots. Please try again.</div>';
+              }
+            }
+          };
+
+          dateInput.addEventListener('change', onDateChange);
+          cleanupFns.push(() => dateInput.removeEventListener('change', onDateChange));
+        }
       }
 
       // Intercept Form Submission

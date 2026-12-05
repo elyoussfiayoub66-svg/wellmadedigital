@@ -8,6 +8,7 @@ import {
   MonitorPlay, UserCheck, MessageCircle, Flame, BarChart3, Table, FileDown, Video
 } from 'lucide-react';
 import { LP_BLOCKS } from '@/lib/lp/blocks';
+import { REFERENCE_LP_BLOCKS } from '@/lib/lp/referenceTemplate';
 
 const ICON_MAP = {
   LayoutTemplate,
@@ -52,7 +53,7 @@ export default function BlockPickerModal({ isOpen, onClose, onAddBlocks, onOpenB
       isBooking: true,
     };
 
-    return [...LP_BLOCKS, bookingItem].sort((a, b) => a.number - b.number);
+    return [...REFERENCE_LP_BLOCKS, ...LP_BLOCKS, bookingItem].sort((a, b) => a.number - b.number);
   }, []);
 
   const filtered = useMemo(() => {
@@ -137,7 +138,7 @@ export default function BlockPickerModal({ isOpen, onClose, onAddBlocks, onOpenB
 
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 overflow-x-auto">
-              {['All', 'Essential', 'Conversion', 'Optional'].map((cat) => (
+              {['All', 'Reference', 'Essential', 'Conversion', 'Optional'].map((cat) => (
                 <button
                   key={cat}
                   type="button"
