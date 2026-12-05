@@ -11,7 +11,7 @@ const COMPANY = {
   name: 'Wellmade Digital',
   owner: 'Elyoussfi Ayoub',
   location: 'Boumia / Meknes, Morocco',
-  email: 'hello@wellmade.com',
+  email: 'wellmadedigital.ma@gmail.com',
 };
 
 const EFFECTIVE_DATE = 'October 24, 2026';

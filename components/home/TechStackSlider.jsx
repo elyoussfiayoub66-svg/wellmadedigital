@@ -16,28 +16,36 @@ const technologies = [
 
 export default function TechStackSlider() {
   return (
-    <section className="py-10 bg-[#0E0E0F] border-b border-[#F7F5F0]/10 overflow-hidden">
-      <div className="max-w-7xl mx-auto px-6 md:px-12 mb-6">
+    <section className="py-8 sm:py-10 bg-[#0E0E0F] border-b border-[#F7F5F0]/10 overflow-hidden">
+      <div className="max-w-7xl mx-auto px-5 sm:px-8 md:px-12 mb-5 sm:mb-6">
         <p className="text-[10px] uppercase tracking-widest font-bold text-[#F7F5F0]/50 text-center">
           Powered by Enterprise-Grade Technology
         </p>
       </div>
-      
+
       <div className="relative flex overflow-hidden">
         {/* Gradient Masks for smooth fade on edges */}
-        <div className="absolute top-0 left-0 w-32 h-full bg-gradient-to-r from-[#0E0E0F] to-transparent z-10"></div>
-        <div className="absolute top-0 right-0 w-32 h-full bg-gradient-to-l from-[#0E0E0F] to-transparent z-10"></div>
+        <div className="absolute top-0 left-0 w-12 sm:w-28 h-full bg-gradient-to-r from-[#0E0E0F] to-transparent z-10 pointer-events-none" />
+        <div className="absolute top-0 right-0 w-12 sm:w-28 h-full bg-gradient-to-l from-[#0E0E0F] to-transparent z-10 pointer-events-none" />
 
-        <motion.div 
-          className="flex whitespace-nowrap items-center gap-16 px-8"
-          animate={{ x: ["0%", "-50%"] }}
-          transition={{ repeat: Infinity, ease: "linear", duration: 25 }}
+        <motion.div
+          className="flex whitespace-nowrap items-center gap-4 sm:gap-6 px-4"
+          animate={{ x: ['0%', '-50%'] }}
+          transition={{ repeat: Infinity, ease: 'linear', duration: 28 }}
         >
-          {/* Double the array for seamless infinite scroll */}
           {[...technologies, ...technologies, ...technologies].map((tech, i) => (
-            <div key={i} className="flex items-center gap-3 opacity-60 hover:opacity-100 transition-opacity grayscale hover:grayscale-0">
-              <img src={tech.logo} alt={tech.name} className="h-8 md:h-10 w-auto object-contain" />
-              <span className="text-[#F7F5F0] font-medium hidden md:block">{tech.name}</span>
+            <div
+              key={i}
+              className="flex items-center gap-3 px-4 sm:px-5 py-2.5 rounded-full bg-[#1A1A1B]/70 border border-[#F7F5F0]/10 opacity-75 hover:opacity-100 hover:border-[#C2496B]/40 transition-all shrink-0"
+            >
+              <img
+                src={tech.logo}
+                alt={tech.name}
+                className="h-5 sm:h-6 w-auto object-contain grayscale hover:grayscale-0 transition-all"
+              />
+              <span className="text-xs sm:text-sm text-[#F7F5F0]/85 font-medium">
+                {tech.name}
+              </span>
             </div>
           ))}
         </motion.div>
