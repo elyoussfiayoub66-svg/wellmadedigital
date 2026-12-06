@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Plus, Settings, Play, Pause, MoreVertical, Smartphone, BarChart3, Workflow, QrCode, Trash2, Loader2, CheckCircle2, Terminal, RefreshCw, AlertTriangle, AlertCircle, Search, Trash, ChevronDown, ChevronRight, Zap } from 'lucide-react';
+import { Plus, Settings, Play, Pause, MoreVertical, Smartphone, BarChart3, Workflow, QrCode, Trash2, Loader2, CheckCircle2, Terminal, RefreshCw, AlertTriangle, AlertCircle, Search, Trash, ChevronDown, ChevronRight, Zap, MessageSquarePlus, Users, ExternalLink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 
@@ -23,6 +23,14 @@ export default function WorkflowsManagementPage() {
   const [configuringAccount, setConfiguringAccount] = useState(null);
   const [accountName, setAccountName] = useState('');
   const [accountDuration, setAccountDuration] = useState('1'); // Months
+
+  // Ad Lead Capture Rules states
+  const [leadRules, setLeadRules] = useState([]);
+  const [newRuleName, setNewRuleName] = useState('');
+  const [newRuleMatchText, setNewRuleMatchText] = useState('');
+  const [newRuleMatchType, setNewRuleMatchType] = useState('exact');
+  const [newRuleAccountId, setNewRuleAccountId] = useState('all');
+  const [savingRule, setSavingRule] = useState(false);
 
   // Terminal / Logs states
   const [logs, setLogs] = useState([]);
@@ -55,6 +63,12 @@ export default function WorkflowsManagementPage() {
         .select('*')
         .order('created_at', { ascending: false });
       if (accData) setAccounts(accData);
+
+      const { data: rulesData } = await supabase
+        .from('whatsapp_lead_rules')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (rulesData) setLeadRules(rulesData);
     } catch (err) {
       console.error("Error fetching data:", err);
     } finally {
@@ -216,11 +230,15 @@ export default function WorkflowsManagementPage() {
       
       const workerUrl = process.env.NEXT_PUBLIC_WHATSAPP_WORKER_URL || 'http://localhost:3001';
       // 2. Call the background worker to start the Baileys session
-      await fetch(`${workerUrl}/api/whatsapp/start`, {
+      const startRes = await fetch(`${workerUrl}/api/whatsapp/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accountId: account.id })
       });
+
+      if (!startRes.ok) {
+        throw new Error(`Worker returned HTTP ${startRes.status}`);
+      }
       
       // 3. Start polling the DB for the QR code image
       startPolling(account.id);
@@ -287,9 +305,79 @@ export default function WorkflowsManagementPage() {
       console.error("Worker might already be stopped", e);
     }
 
-    setAccounts(accounts.filter(a => a.id !== id));
     const supabase = createClient();
-    await supabase.from('whatsapp_accounts').delete().eq('id', id);
+    // Unlink any workflows referencing this account first to avoid foreign key constraint errors
+    await supabase
+      .from('workflows')
+      .update({ whatsapp_account_id: null })
+      .eq('whatsapp_account_id', id);
+
+    const { error } = await supabase
+      .from('whatsapp_accounts')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      console.error("Failed to delete WhatsApp account:", error);
+      alert("Could not remove account from database: " + error.message);
+      return;
+    }
+
+    if (activeAccountId === id) {
+      if (pollingInterval) clearInterval(pollingInterval);
+      setActiveAccountId(null);
+      setIsGenerating(false);
+      setQrCodeData(null);
+    }
+    setAccounts(prev => prev.filter(a => a.id !== id));
+  };
+
+  const createLeadRule = async (e) => {
+    e.preventDefault();
+    if (!newRuleMatchText.trim()) return;
+    setSavingRule(true);
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('whatsapp_lead_rules')
+        .insert([{
+          name: newRuleName.trim() || null,
+          match_text: newRuleMatchText.trim(),
+          match_type: newRuleMatchType,
+          whatsapp_account_id: newRuleAccountId === 'all' ? null : newRuleAccountId,
+          is_active: true
+        }])
+        .select()
+        .single();
+
+      if (error) throw error;
+      if (data) {
+        setLeadRules(prev => [data, ...prev]);
+        setNewRuleName('');
+        setNewRuleMatchText('');
+        setNewRuleMatchType('exact');
+        setNewRuleAccountId('all');
+      }
+    } catch (err) {
+      console.error('Failed to create lead rule:', err);
+      alert('Failed to create lead rule: ' + (err?.message || 'Make sure whatsapp_lead_rules table exists in Supabase.'));
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const toggleLeadRule = async (rule) => {
+    const nextActive = !rule.is_active;
+    setLeadRules(prev => prev.map(r => r.id === rule.id ? { ...r, is_active: nextActive } : r));
+    const supabase = createClient();
+    await supabase.from('whatsapp_lead_rules').update({ is_active: nextActive }).eq('id', rule.id);
+  };
+
+  const deleteLeadRule = async (id) => {
+    if (!window.confirm('Delete this ad lead capture rule?')) return;
+    setLeadRules(prev => prev.filter(r => r.id !== id));
+    const supabase = createClient();
+    await supabase.from('whatsapp_lead_rules').delete().eq('id', id);
   };
 
   return (
@@ -383,7 +471,8 @@ export default function WorkflowsManagementPage() {
         )}
 
         {activeTab === 'accounts' && (
-          <div className="bg-[#1A1A1B] border border-white/5 rounded-xl p-8 text-center max-w-2xl mx-auto mt-4">
+          <div className="space-y-6 max-w-3xl mx-auto mt-4">
+          <div className="bg-[#1A1A1B] border border-white/5 rounded-xl p-8 text-center">
             {configuringAccount ? (
               <div className="flex flex-col items-center w-full">
                 <div className="flex flex-col animate-in zoom-in-95 duration-300 w-full max-w-md">
@@ -439,9 +528,63 @@ export default function WorkflowsManagementPage() {
                   </div>
                 </div>
               </div>
+            ) : (qrCodeData || isGenerating) ? (
+              <div className="flex flex-col items-center w-full">
+                  {qrCodeData ? (
+                    <div className="flex flex-col items-center animate-in zoom-in-95 duration-300">
+                      <h2 className="text-xl font-bold text-white mb-2">Scan to Link Worker</h2>
+                      <p className="text-gray-400 text-sm max-w-sm mb-8">
+                        Open WhatsApp on your phone, tap Menu or Settings and select Linked Devices. Point your phone to this screen to capture the code.
+                      </p>
+                      
+                      <div className="p-4 bg-white rounded-2xl mb-6">
+                        <img src={qrCodeData} alt="WhatsApp QR Code" className="w-64 h-64 opacity-90" />
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (pollingInterval) clearInterval(pollingInterval);
+                          setIsGenerating(false);
+                          setQrCodeData(null);
+                          setActiveAccountId(null);
+                          fetchData();
+                        }}
+                        className="text-xs text-gray-400 hover:text-white transition-colors"
+                      >
+                        Back to Instances
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-12 animate-in fade-in duration-300">
+                      <div className="w-12 h-12 border-4 border-[#25D366]/20 border-t-[#25D366] rounded-full animate-spin mb-6" />
+                      <p className="text-gray-300 font-medium">Connecting to WhatsApp Worker...</p>
+                      <p className="text-gray-500 text-sm mt-2 mb-6">Initializing secure proxy session.</p>
+                      <button
+                        onClick={() => {
+                          if (pollingInterval) clearInterval(pollingInterval);
+                          setIsGenerating(false);
+                          setQrCodeData(null);
+                          setActiveAccountId(null);
+                          fetchData();
+                        }}
+                        className="text-xs text-gray-400 hover:text-white transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+              </div>
             ) : accounts.length > 0 ? (
               <div className="space-y-4">
-                <h2 className="text-lg font-semibold text-white text-left mb-6">Connected Worker Instances</h2>
+                <div className="flex items-center justify-between mb-6">
+                  <h2 className="text-lg font-semibold text-white text-left">Connected Worker Instances</h2>
+                  <button
+                    onClick={generateQR}
+                    className="px-3.5 py-2 bg-[#25D366] text-black text-xs font-semibold rounded-lg hover:bg-[#20b858] transition-colors flex items-center gap-1.5"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    Connect Number
+                  </button>
+                </div>
                 {accounts.map(acc => (
                   <div key={acc.id} className="flex items-center justify-between p-4 bg-[#2C2C2E] rounded-xl border border-[#3A3A3C]">
                     <div className="flex items-center gap-4">
@@ -481,16 +624,30 @@ export default function WorkflowsManagementPage() {
                           </div>
                         </div>
                     </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-[#25D366]/10 text-[#25D366]">
                           {acc.worker_status}
                         </span>
+                        {acc.worker_status === 'pairing' && acc.qr_code_url && (
+                          <button
+                            onClick={() => {
+                              setActiveAccountId(acc.id);
+                              setQrCodeData(acc.qr_code_url);
+                              setIsGenerating(true);
+                              startPolling(acc.id);
+                            }}
+                            className="px-2.5 py-1 bg-[#25D366]/15 text-[#25D366] hover:bg-[#25D366]/25 rounded-lg text-xs font-medium transition-colors"
+                            title="Show QR Code"
+                          >
+                            Show QR
+                          </button>
+                        )}
                         {!acc.token && acc.worker_status === 'connected' && (
-                          <button onClick={() => setConfiguringAccount(acc)} className="p-2 text-gray-400 hover:text-yellow-400 hover:bg-yellow-500/10 rounded-lg transition-colors ml-2" title="Complete Setup">
+                          <button onClick={() => setConfiguringAccount(acc)} className="p-2 text-gray-400 hover:text-yellow-400 hover:bg-yellow-500/10 rounded-lg transition-colors" title="Complete Setup">
                             <Settings className="w-4 h-4" />
                           </button>
                         )}
-                        <button onClick={() => disconnectAccount(acc.id)} className="p-2 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors ml-2" title="Disconnect">
+                        <button onClick={() => disconnectAccount(acc.id)} className="p-2 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors" title="Disconnect">
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
@@ -499,25 +656,6 @@ export default function WorkflowsManagementPage() {
               </div>
             ) : (
               <div className="flex flex-col items-center w-full">
-                  {qrCodeData ? (
-                    <div className="flex flex-col items-center animate-in zoom-in-95 duration-300">
-                      <h2 className="text-xl font-bold text-white mb-2">Scan to Link Worker</h2>
-                      <p className="text-gray-400 text-sm max-w-sm mb-8">
-                        Open WhatsApp on your phone, tap Menu or Settings and select Linked Devices. Point your phone to this screen to capture the code.
-                      </p>
-                      
-                      <div className="p-4 bg-white rounded-2xl mb-8">
-                        <img src={qrCodeData} alt="WhatsApp QR Code" className="w-64 h-64 opacity-90" />
-                      </div>
-                    </div>
-                  ) : isGenerating ? (
-                    <div className="flex flex-col items-center justify-center py-12 animate-in fade-in duration-300">
-                      <div className="w-12 h-12 border-4 border-[#25D366]/20 border-t-[#25D366] rounded-full animate-spin mb-6" />
-                      <p className="text-gray-300 font-medium">Connecting to WhatsApp Worker...</p>
-                      <p className="text-gray-500 text-sm mt-2">Initializing secure proxy session.</p>
-                    </div>
-                  ) : (
-                    <>
                     <div className="w-20 h-20 bg-[#25D366]/10 rounded-full flex items-center justify-center mb-6">
                       <QrCode className="w-10 h-10 text-[#25D366]" />
                     </div>
@@ -532,10 +670,138 @@ export default function WorkflowsManagementPage() {
                       <QrCode className="w-5 h-5" />
                       Generate QR Code
                     </button>
-                  </>
-                )}
               </div>
             )}
+          </div>
+
+          {/* Ad Lead Capture Rules */}
+          <div className="bg-[#1A1A1B] border border-white/5 rounded-xl p-6 sm:p-8 text-left">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+              <div>
+                <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+                  <MessageSquarePlus className="w-5 h-5 text-[#25D366]" />
+                  Ad Lead Capture Rules
+                </h2>
+                <p className="text-xs text-gray-400 mt-1">
+                  Define the pre-filled message from your ads. When a new conversation starts with matching text, the worker automatically saves the sender as a lead in your CRM.
+                </p>
+              </div>
+              <Link
+                href="/dashboard/leads"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#25D366] bg-[#25D366]/10 hover:bg-[#25D366]/20 rounded-lg transition-colors self-start sm:self-auto whitespace-nowrap"
+              >
+                <Users className="w-3.5 h-3.5" />
+                View Leads
+                <ExternalLink className="w-3 h-3" />
+              </Link>
+            </div>
+
+            <form onSubmit={createLeadRule} className="bg-[#2C2C2E]/60 border border-white/10 rounded-xl p-4 mb-6 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  placeholder="Ad / Campaign Name (optional)"
+                  value={newRuleName}
+                  onChange={e => setNewRuleName(e.target.value)}
+                  className="bg-[#1A1A1B] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#25D366]/50"
+                />
+                <select
+                  value={newRuleMatchType}
+                  onChange={e => setNewRuleMatchType(e.target.value)}
+                  className="bg-[#1A1A1B] border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-[#25D366]/50"
+                >
+                  <option value="exact">Exact Match</option>
+                  <option value="starts_with">Starts With</option>
+                  <option value="contains">Contains</option>
+                </select>
+                <select
+                  value={newRuleAccountId}
+                  onChange={e => setNewRuleAccountId(e.target.value)}
+                  className="bg-[#1A1A1B] border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-[#25D366]/50"
+                >
+                  <option value="all">All Connected Numbers</option>
+                  {accounts.map(acc => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name || acc.phone_number}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder='Defined message text (e.g. "Hello, I want to book a demo")'
+                  value={newRuleMatchText}
+                  onChange={e => setNewRuleMatchText(e.target.value)}
+                  className="flex-1 bg-[#1A1A1B] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#25D366]/50"
+                />
+                <button
+                  type="submit"
+                  disabled={savingRule || !newRuleMatchText.trim()}
+                  className="px-5 py-2 bg-[#25D366] text-black text-sm font-semibold rounded-lg hover:bg-[#20b858] transition-colors disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  {savingRule ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  Add Rule
+                </button>
+              </div>
+            </form>
+
+            {leadRules.length === 0 ? (
+              <div className="text-center py-8 border border-dashed border-white/10 rounded-xl text-gray-500 text-sm">
+                No lead capture rules configured yet. Add your ad&apos;s pre-filled message above.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {leadRules.map(rule => {
+                  const targetAcc = accounts.find(a => a.id === rule.whatsapp_account_id);
+                  return (
+                    <div key={rule.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#2C2C2E] rounded-xl border border-[#3A3A3C]">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-white">
+                            {rule.name || 'Ad Lead Rule'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-white/5 text-gray-300">
+                            {rule.match_type === 'starts_with' ? 'Starts With' : rule.match_type === 'contains' ? 'Contains' : 'Exact'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#25D366]/10 text-[#25D366]">
+                            {rule.leads_count || 0} leads captured
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-300 font-mono bg-black/30 px-2.5 py-1.5 rounded border border-white/5 break-words">
+                          &ldquo;{rule.match_text}&rdquo;
+                        </p>
+                        <p className="text-[11px] text-gray-500">
+                          Number: {targetAcc ? (targetAcc.name || targetAcc.phone_number) : 'All Connected Numbers'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 self-end sm:self-center">
+                        <button
+                          onClick={() => toggleLeadRule(rule)}
+                          title={rule.is_active ? 'Pause Rule' : 'Activate Rule'}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            rule.is_active
+                              ? 'bg-[#25D366]/15 text-[#25D366] hover:bg-[#25D366]/25'
+                              : 'bg-white/5 text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          {rule.is_active ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          onClick={() => deleteLeadRule(rule.id)}
+                          title="Delete Rule"
+                          className="p-2 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           </div>
         )}
 
