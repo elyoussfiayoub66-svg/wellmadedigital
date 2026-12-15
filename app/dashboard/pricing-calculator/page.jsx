@@ -1,6 +1,8 @@
 import { getPricingData } from '@/lib/pricing-db';
 import CalculatorClient from './CalculatorClient';
 
+export const dynamic = 'force-dynamic';
+
 export const metadata = {
   title: 'Pricing Calculator | Wellmade Digital',
   description: 'Internal pricing calculator for client discovery',

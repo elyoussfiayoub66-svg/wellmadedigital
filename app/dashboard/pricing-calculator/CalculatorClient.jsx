@@ -2,13 +2,112 @@
 
 import { useState, useMemo } from 'react';
 import { calculatePricing, applyMutualExclusives } from '@/lib/calc';
-import { Check, Info, FileText, Save, RefreshCw } from 'lucide-react';
+import { Check, Info, FileText, Save, RefreshCw, Plus, Pencil, Trash2, X } from 'lucide-react';
 
 export default function CalculatorClient({ initialData }) {
-  const { features, groups, featureGroups, exclusivePairs } = initialData;
+  const { features: initialFeatures, groups, featureGroups, exclusivePairs } = initialData;
   
+  const [featureList, setFeatureList] = useState(initialFeatures);
   // State: { featureId: { checked: boolean, quantity: number } }
   const [selections, setSelections] = useState({});
+
+  // Add Service Modal State
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState('');
+  const [customCategory, setCustomCategory] = useState('');
+  const [newPrice, setNewPrice] = useState('');
+  const [newType, setNewType] = useState('fixed');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Inline Edit State
+  const [editingId, setEditingId] = useState(null);
+  const [editPrice, setEditPrice] = useState('');
+  const [editName, setEditName] = useState('');
+
+  const existingCategories = useMemo(() => {
+    return Array.from(new Set(featureList.map(f => f.category))).sort();
+  }, [featureList]);
+
+  const handleAddService = async (e) => {
+    e.preventDefault();
+    const cat = newCategory === '__custom__' ? customCategory.trim() : newCategory;
+    if (!newName.trim() || !cat || !newPrice || isNaN(Number(newPrice))) return;
+
+    setIsSubmitting(true);
+    try {
+      const res = await fetch('/api/pricing-features', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newName.trim(),
+          category: cat,
+          price: Number(newPrice),
+          pricing_type: newType,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to add service');
+      setFeatureList(prev => [...prev, data.feature]);
+      setNewName('');
+      setNewPrice('');
+      setCustomCategory('');
+      setShowAddModal(false);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleStartEdit = (e, feature) => {
+    e.stopPropagation();
+    setEditingId(feature.id);
+    setEditPrice(String(feature.price));
+    setEditName(feature.name);
+  };
+
+  const handleSaveEdit = async (e, id) => {
+    e.stopPropagation();
+    if (isNaN(Number(editPrice)) || !editName.trim()) return;
+    try {
+      const res = await fetch('/api/pricing-features', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          name: editName.trim(),
+          price: Number(editPrice),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update');
+      setFeatureList(prev => prev.map(f => (f.id === id ? data.feature : f)));
+      setEditingId(null);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleDeleteService = async (e, feature) => {
+    e.stopPropagation();
+    if (!window.confirm(`Delete "${feature.name}"?`)) return;
+    try {
+      const res = await fetch(`/api/pricing-features?id=${encodeURIComponent(feature.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete');
+      setFeatureList(prev => prev.filter(f => f.id !== feature.id));
+      setSelections(prev => {
+        const next = { ...prev };
+        delete next[feature.id];
+        return next;
+      });
+    } catch (err) {
+      alert(err.message);
+    }
+  };
 
   const handleToggle = (id) => {
     setSelections(prev => {
@@ -115,18 +214,18 @@ export default function CalculatorClient({ initialData }) {
 
   // Perform calculations
   const calculation = useMemo(() => {
-    return calculatePricing({ selections, features, groups, featureGroups });
-  }, [selections, features, groups, featureGroups]);
+    return calculatePricing({ selections, features: featureList, groups, featureGroups });
+  }, [selections, featureList, groups, featureGroups]);
 
   // Group features by category for display
   const categorizedFeatures = useMemo(() => {
     const cats = {};
-    features.forEach(f => {
+    featureList.forEach(f => {
       if (!cats[f.category]) cats[f.category] = [];
       cats[f.category].push(f);
     });
     return cats;
-  }, [features]);
+  }, [featureList]);
   
   // Track dependencies visually
   const isFeatureDependent = (fId) => {
@@ -138,6 +237,126 @@ export default function CalculatorClient({ initialData }) {
       
       {/* Left Column: Feature Selection */}
       <div className="w-full lg:w-2/3 flex flex-col gap-8">
+        
+        <div className="flex items-center justify-between bg-zinc-900/50 border border-zinc-800 rounded-xl p-4">
+          <div className="text-sm text-zinc-400">
+            <span className="font-semibold text-white">{featureList.length}</span> services available
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setNewCategory(existingCategories[0] || '__custom__');
+              setShowAddModal(true);
+            }}
+            className="flex items-center gap-2 px-4 py-2 bg-brand-accent hover:bg-brand-accent/90 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Add Service
+          </button>
+        </div>
+
+        {showAddModal && (
+          <form
+            onSubmit={handleAddService}
+            className="bg-zinc-900 border border-zinc-700 rounded-xl p-6 flex flex-col gap-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white">Add New Service</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Service Name</label>
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={e => setNewName(e.target.value)}
+                  placeholder="e.g. Custom API Integration"
+                  className="w-full bg-brand-bg border border-brand-border rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-brand-accent"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Category</label>
+                <select
+                  value={newCategory}
+                  onChange={e => setNewCategory(e.target.value)}
+                  className="w-full bg-brand-bg border border-brand-border rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-brand-accent"
+                >
+                  {existingCategories.map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                  <option value="__custom__">+ New Category...</option>
+                </select>
+              </div>
+
+              {newCategory === '__custom__' && (
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">New Category Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={customCategory}
+                    onChange={e => setCustomCategory(e.target.value)}
+                    placeholder="e.g. Custom Add-ons"
+                    className="w-full bg-brand-bg border border-brand-border rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-brand-accent"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Price (MAD)</label>
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  step="any"
+                  value={newPrice}
+                  onChange={e => setNewPrice(e.target.value)}
+                  placeholder="1500"
+                  className="w-full bg-brand-bg border border-brand-border rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-brand-accent"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Pricing Type</label>
+                <select
+                  value={newType}
+                  onChange={e => setNewType(e.target.value)}
+                  className="w-full bg-brand-bg border border-brand-border rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-brand-accent"
+                >
+                  <option value="fixed">Fixed</option>
+                  <option value="per_page">Per Page</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 mt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="px-4 py-2 text-sm text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-4 py-2 bg-brand-accent hover:bg-brand-accent/90 text-white text-sm font-medium rounded-lg disabled:opacity-50 cursor-pointer"
+              >
+                {isSubmitting ? 'Saving...' : 'Save Service'}
+              </button>
+            </div>
+          </form>
+        )}
         
         {Object.entries(categorizedFeatures).map(([category, items]) => (
           <div key={category} className="bg-zinc-900/50 border border-zinc-800 rounded-xl p-6">
@@ -162,24 +381,81 @@ export default function CalculatorClient({ initialData }) {
                     onClick={() => handleToggle(feature.id)}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 flex-1 min-w-0">
                         <div className={`w-5 h-5 rounded flex items-center justify-center border mt-0.5 shrink-0 ${isChecked ? 'bg-brand-accent border-brand-accent' : 'border-brand-border'}`}>
                           {isChecked && <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />}
                         </div>
-                        <div>
-                          <div className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-                            {feature.name}
-                            {hasDeps && (
-                              <span title="Part of a dependency group" className="text-brand-gold opacity-70">
-                                <Info className="w-3.5 h-3.5" />
-                              </span>
-                            )}
+                        {editingId === feature.id ? (
+                          <div className="flex-1 flex flex-col gap-2" onClick={e => e.stopPropagation()}>
+                            <input
+                              type="text"
+                              value={editName}
+                              onChange={e => setEditName(e.target.value)}
+                              className="w-full bg-brand-bg border border-brand-border rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-brand-accent"
+                            />
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={editPrice}
+                                onChange={e => setEditPrice(e.target.value)}
+                                className="w-24 bg-brand-bg border border-brand-border rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-brand-accent"
+                              />
+                              <span className="text-xs text-zinc-400">MAD</span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleSaveEdit(e, feature.id)}
+                                className="px-2 py-1 bg-brand-accent text-white text-xs rounded hover:bg-brand-accent/90 cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); setEditingId(null); }}
+                                className="px-2 py-1 text-zinc-400 hover:text-white text-xs cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           </div>
-                          <div className="text-xs text-brand-secondary mt-0.5">
-                            {parseFloat(feature.price).toLocaleString()} MAD {feature.pricing_type === 'per_page' ? '/ page' : ''}
+                        ) : (
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+                              <span className="truncate">{feature.name}</span>
+                              {hasDeps && (
+                                <span title="Part of a dependency group" className="text-brand-gold opacity-70 shrink-0">
+                                  <Info className="w-3.5 h-3.5" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-brand-secondary mt-0.5">
+                              {parseFloat(feature.price).toLocaleString()} MAD {feature.pricing_type === 'per_page' ? '/ page' : ''}
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </div>
+
+                      {editingId !== feature.id && (
+                        <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            title="Edit price"
+                            onClick={(e) => handleStartEdit(e, feature)}
+                            className="p-1.5 text-zinc-500 hover:text-white rounded hover:bg-zinc-800 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete service"
+                            onClick={(e) => handleDeleteService(e, feature)}
+                            className="p-1.5 text-zinc-500 hover:text-red-400 rounded hover:bg-zinc-800 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Quantity Input (only if checked & per_page) */}
