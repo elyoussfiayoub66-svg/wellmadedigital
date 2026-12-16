@@ -30,6 +30,7 @@ import {
   Star,
   GitBranch,
   X,
+  FileSignature,
 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import NotificationsDropdown from '@/components/NotificationsDropdown';
@@ -95,6 +96,7 @@ const branchNavGroups = [
     label: 'Finance & Clients',
     items: [
       { name: 'Clients', href: '/dashboard/clients', icon: Users },
+      { name: 'Contracts', href: '/dashboard/contracts', icon: FileSignature },
       { name: 'Invoices', href: '/dashboard/invoices', icon: Receipt },
       { name: 'Payments', href: '/dashboard/payments', icon: CreditCard },
       { name: 'Expenses', href: '/dashboard/expenses', icon: PieChart },

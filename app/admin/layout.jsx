@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { LayoutDashboard, Users, UserMinus, BarChart, Settings, LogOut, Megaphone, LayoutTemplate } from 'lucide-react';
+import { LayoutDashboard, Users, UserMinus, BarChart, Settings, LogOut, Megaphone, LayoutTemplate, FileSignature } from 'lucide-react';
 
 export default function AdminLayout({ children }) {
   const router = useRouter();
@@ -33,6 +33,9 @@ export default function AdminLayout({ children }) {
           </Link>
           <Link href="/admin/leads" className="flex items-center px-4 py-3 rounded-lg hover:bg-brand-dark/90 transition-colors">
             <Users className="w-5 h-5 mr-3" /> Leads CRM
+          </Link>
+          <Link href="/admin/contracts" className="flex items-center px-4 py-3 rounded-lg hover:bg-brand-dark/90 transition-colors">
+            <FileSignature className="w-5 h-5 mr-3" /> Contracts
           </Link>
           <Link href="/admin/case-studies" className="flex items-center px-4 py-3 rounded-lg hover:bg-brand-dark/90 transition-colors">
             <LayoutDashboard className="w-5 h-5 mr-3" /> Case Studies

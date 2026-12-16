@@ -146,6 +146,32 @@ export default function ClientsPage() {
         if (apptErr) throw apptErr;
       }
 
+      // Auto-generate contract if meeting result is Closed Won
+      if (formData.meeting_result === 'Closed Won') {
+        try {
+          const res = await fetch('/api/contracts/auto-generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              lead_id: formData.id,
+              appointment_id: formData.appointment_id,
+              client_name: formData.full_name,
+              agency_name: formData.agency_name,
+              client_email: formData.email,
+              client_phone: formData.phone,
+            }),
+          });
+          const data = await res.json();
+          if (res.ok && data.created) {
+            toast.success('Contract auto-generated (Waiting for Signature)!');
+          } else if (!res.ok) {
+            toast.error(`Contract error: ${data.error || 'Failed to generate'}`);
+          }
+        } catch (contractErr) {
+          console.error('Contract auto-generation failed:', contractErr);
+        }
+      }
+
       closeModal();
       fetchClients();
       toast.success('Client updated!');
