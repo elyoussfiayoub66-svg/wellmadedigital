@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import DashboardEmailWidget from '@/components/email-marketing/DashboardEmailWidget';
 import {
   Wallet,
   Users,
@@ -1390,6 +1391,9 @@ export default function DashboardOverview() {
           </div>
         </div>
       </div>
+
+      {/* Email Marketing Performance */}
+      <DashboardEmailWidget />
     </div>
   );
 }

@@ -31,6 +31,7 @@ import {
   GitBranch,
   X,
   FileSignature,
+  Mail,
 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import NotificationsDropdown from '@/components/NotificationsDropdown';
@@ -87,6 +88,7 @@ const branchNavGroups = [
     items: [
       { name: 'Leads', href: '/dashboard/leads', icon: Users },
       { name: 'Prospects', href: '/dashboard/prospects', icon: Search },
+      { name: 'Email Marketing', href: '/dashboard/email-marketing', icon: Mail },
       { name: 'Workflows', href: '/dashboard/workflows', icon: FolderGit2 },
       { name: 'Automations', href: '/dashboard/automations', icon: MessageSquare },
       { name: 'Projects', href: '/dashboard/projects', icon: FolderGit2 },
